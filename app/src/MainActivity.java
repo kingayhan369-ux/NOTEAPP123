@@ -12,10 +12,14 @@ import android.os.Handler;
 import android.os.Looper;
 import android.text.*;
 import android.text.style.BackgroundColorSpan;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.text.style.StyleSpan;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.zip.*;
@@ -25,7 +29,7 @@ public class MainActivity extends Activity {
     static final String TRASH = ".trash", MAIN = "عمومی";
     static final int ACCENT = 0xFFC96442, IMPORT = 1, BACKUP = 2, RESTORE = 3;
     static final int CAFE_GREEN = 0xFF2ECC71;
-    static final String DONATE_URL = "https://coffeete.ir/Ayhan";
+    static final String DONATE_URL = "https://www.coffeete.ir/Ayhan?type=Donate";
 
     static class Note {
         File file;
@@ -34,12 +38,12 @@ public class MainActivity extends Activity {
 
     File root, editing;
     String folder, query = "", lastFind = "";
-    int bg, surface, ink, muted, cardBg, accentBg;
+    int bg, surface, ink, muted, cardBg, accentBg, borderCol, qColor, aColor;
     EditText title, body, lineGutter;
     TextView count, header, paper, wordCount, readTime;
     ScrollView reader;
-    ImageView lockButton, undoButton, redoButton;
-    View pasteItem, findBar;
+    ImageView lockButton, undoButton, redoButton, pinButton;
+    View pasteItem, findBar, lineGutterWrap;
     LinearLayout bottomBar, statsBar;
     boolean locked;
     int findAt = -1;
@@ -67,18 +71,30 @@ public class MainActivity extends Activity {
 
     private boolean gutterSyncing = false;
 
+    // قابلیت‌های جدید
+    private boolean focusMode = false;
+    private boolean autoSave = true;
+    private boolean showTitleBar = true;
+    private boolean questionFocus = false; // فقط سوال‌ها
+    private String sortMode = "date"; // date, title, size
+    private long lastSaveTime = 0;
+    private View topBarView;
+
     @Override
     protected void onCreate(Bundle state) {
         prefs = getSharedPreferences("p", 0);
         boolean dark = prefs.getBoolean("dark",
                 (getResources().getConfiguration().uiMode & 0x30) == 0x20);
 
-        bg = dark ? 0xFF1F1E1D : 0xFFFAF9F5;
-        surface = dark ? 0xFF30302E : 0xFFEFEDE5;
-        cardBg = dark ? 0xFF262624 : 0xFFFFFFFF;
-        ink = dark ? 0xFFF5F4EF : 0xFF1F1E1D;
-        muted = dark ? 0xFFA6A39A : 0xFF73726C;
-        accentBg = dark ? 0xFF2A2927 : 0xFFF5F2EA;
+        bg = dark ? 0xFF15171C : 0xFFFAF9F5;
+        surface = dark ? 0xFF232730 : 0xFFEFEDE5;
+        cardBg = dark ? 0xFF1B1E25 : 0xFFFFFFFF;
+        ink = dark ? 0xFFEDF0F5 : 0xFF1F1E1D;
+        muted = dark ? 0xFF9AA3B2 : 0xFF73726C;
+        accentBg = dark ? 0xFF0F1116 : 0xFFF5F2EA;
+        borderCol = dark ? 0xFF2E3440 : 0xFFE5E0D5;
+        qColor = dark ? 0xFFFF6B6B : 0xFFD63333;
+        aColor = dark ? 0xFFFFD93D : 0xFFB8860B;
 
         super.onCreate(state);
 
@@ -94,6 +110,13 @@ public class MainActivity extends Activity {
         dir(MAIN);
         dir(TRASH);
 
+        focusMode = prefs.getBoolean("focus", false);
+        autoSave = prefs.getBoolean("autosave", true);
+        showTitleBar = prefs.getBoolean("titlebar", true);
+        questionFocus = prefs.getBoolean("qfocus", false);
+        sortMode = prefs.getString("sort", "date");
+        locked = prefs.getBoolean("lock", false);
+
         build();
 
         File last = new File(prefs.getString("last", ""));
@@ -106,11 +129,15 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
-    @Override protected void onPause() { save(); super.onPause(); }
+    @Override protected void onPause() {
+        if (autoSave) save();
+        super.onPause();
+    }
 
     @Override public void onBackPressed() {
         if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
         if (overlay != null && overlay.getVisibility() == View.VISIBLE) { overlay.setVisibility(View.GONE); return; }
+        if (focusMode) { toggleFocus(); return; }
         super.onBackPressed();
     }
 
@@ -138,6 +165,13 @@ public class MainActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
         g.setColor(color);
+        return g;
+    }
+
+    GradientDrawable roundPill(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(50));
         return g;
     }
 
@@ -200,37 +234,9 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
-        // Top bar
-        LinearLayout top = box(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(4), dp(6), dp(4), dp(6));
-
-        top.addView(iconButton("M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 14 17", this::showDrawer));
-
-        title = field("نام یادداشت", 17);
-        title.setSingleLine();
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        top.addView(title, lp(0, -2, 1, 0));
-
-        top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12",
-                () -> { save(); open(newFile(target())); }));
-
-        undoButton = iconButton(
-                "M 9 5 L 4 10 L 9 15 M 4 10 L 15 10 L 19 12 L 20 15 L 18 19 L 14 20",
-                this::undo);
-        top.addView(undoButton);
-
-        redoButton = iconButton(
-                "M 15 5 L 20 10 L 15 15 M 20 10 L 9 10 L 5 12 L 4 15 L 6 19 L 10 20",
-                this::redo);
-        top.addView(redoButton);
-
-        lockButton = iconButton("M 5 12 L 19 12", this::toggleLock);
-        top.addView(lockButton);
-
-        top.addView(iconButton("O 12 5 1 O 12 12 1 O 12 19 1", this::noteMenu));
-
-        page.addView(top, lp(-1, -2, 0, 4));
+        // Top bar (ذخیره می‌شه تا در فوکوس مود مخفی بشه)
+        topBarView = buildTopBar();
+        page.addView(topBarView, lp(-1, -2, 0, 4));
 
         // Find bar
         findBar = buildFindBar();
@@ -239,7 +245,7 @@ public class MainActivity extends Activity {
 
         // Editor card
         FrameLayout card = new FrameLayout(this);
-        card.setBackground(roundStroke(cardBg, surface));
+        card.setBackground(roundStroke(cardBg, borderCol));
 
         LinearLayout editRow = box(LinearLayout.HORIZONTAL);
 
@@ -255,11 +261,12 @@ public class MainActivity extends Activity {
         lineGutter.setBackgroundColor(accentBg);
         lineGutter.setVerticalScrollBarEnabled(false);
         lineGutter.setOnTouchListener((v, e) -> true);
+        lineGutterWrap = lineGutter;
         editRow.addView(lineGutter, new LinearLayout.LayoutParams(dp(46), -1));
 
         body = field("متن را بنویس یا بچسبان…", prefs.getInt("size", 17));
         body.setGravity(Gravity.TOP | Gravity.START);
-        body.setLineSpacing(0, 1.4f);
+        body.setLineSpacing(0, 1.5f);
         body.setPadding(dp(14), dp(14), dp(18), dp(14));
         body.setTypeface(Typeface.MONOSPACE);
         editRow.addView(body, new LinearLayout.LayoutParams(0, -1, 1));
@@ -269,11 +276,12 @@ public class MainActivity extends Activity {
         // Reader
         paper = text("", prefs.getInt("size", 17), ink);
         paper.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
-        paper.setLineSpacing(0, 1.4f);
-        paper.setPadding(dp(18), dp(14), dp(18), dp(14));
+        paper.setLineSpacing(0, 1.6f);
+        paper.setPadding(dp(20), dp(16), dp(20), dp(16));
         paper.setTextIsSelectable(true);
         paper.setTypeface(Typeface.DEFAULT);
         reader = new ScrollView(this);
+        reader.setOverScrollMode(View.OVER_SCROLL_NEVER);
         reader.addView(paper);
         reader.setVisibility(View.GONE);
         card.addView(reader, new FrameLayout.LayoutParams(-1, -1));
@@ -298,8 +306,9 @@ public class MainActivity extends Activity {
             updateGutter();
             updateStats();
             recordHistory();
+            if (autoSave) scheduleSave();
         });
-        watch(title, () -> { recordHistory(); updateStats(); });
+        watch(title, () -> { recordHistory(); updateStats(); if (autoSave) scheduleSave(); });
 
         if (Build.VERSION.SDK_INT >= 23) {
             body.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
@@ -313,7 +322,7 @@ public class MainActivity extends Activity {
 
         // Bottom bar
         bottomBar = box(LinearLayout.HORIZONTAL);
-        bottomBar.setBackground(round(surface));
+        bottomBar.setBackground(roundStroke(surface, borderCol));
         bottomBar.addView(item("M 9 9 L 19 9 L 19 20 L 9 20 Z M 15 9 L 15 4 L 5 4 L 5 15 L 9 15",
                 "کپی", () -> {
                     clipboard().setPrimaryClip(ClipData.newPlainText("note",
@@ -374,7 +383,7 @@ public class MainActivity extends Activity {
 
         EditText search = field("جستجو در همه یادداشت‌ها", 15);
         search.setSingleLine();
-        search.setBackground(round(surface));
+        search.setBackground(roundStroke(surface, borderCol));
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
         panel.addView(search, lp(-1, -2, 0, 4));
 
@@ -424,6 +433,53 @@ public class MainActivity extends Activity {
         frame.addView(overlay);
 
         setContentView(frame);
+
+        // اعمال حالت قفل در شروع
+        applyLock();
+    }
+
+    View buildTopBar() {
+        LinearLayout top = box(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(4), dp(6), dp(4), dp(6));
+
+        top.addView(iconButton("M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 14 17", this::showDrawer));
+
+        title = field("نام یادداشت", 17);
+        title.setSingleLine();
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(title, lp(0, -2, 1, 0));
+
+        top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12",
+                () -> { save(); open(newFile(target())); }));
+
+        undoButton = iconButton(
+                "M 9 5 L 4 10 L 9 15 M 4 10 L 15 10 L 19 12 L 20 15 L 18 19 L 14 20",
+                this::undo);
+        top.addView(undoButton);
+
+        redoButton = iconButton(
+                "M 15 5 L 20 10 L 15 15 M 20 10 L 9 10 L 5 12 L 4 15 L 6 19 L 10 20",
+                this::redo);
+        top.addView(redoButton);
+
+        lockButton = iconButton("M 5 12 L 19 12", this::toggleLock);
+        top.addView(lockButton);
+
+        top.addView(iconButton("O 12 5 1 O 12 12 1 O 12 19 1", this::noteMenu));
+
+        return top;
+    }
+
+    // ---------- ذخیره خودکار با تأخیر ----------
+    private Runnable autoSaveRun;
+    private void scheduleSave() {
+        if (autoSaveRun != null) debounceHandler.removeCallbacks(autoSaveRun);
+        autoSaveRun = () -> {
+            save();
+            lastSaveTime = System.currentTimeMillis();
+        };
+        debounceHandler.postDelayed(autoSaveRun, 1000);
     }
 
     // ---------- کارت حمایت از سازنده ----------
@@ -431,7 +487,7 @@ public class MainActivity extends Activity {
         LinearLayout card = box(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
         card.setPadding(dp(10), dp(10), dp(10), dp(10));
-        card.setBackground(roundStroke(surface, surface));
+        card.setBackground(roundStroke(surface, borderCol));
         card.setOnClickListener(v -> openDonatePage());
 
         FrameLayout iconCircle = new FrameLayout(this);
@@ -472,7 +528,7 @@ public class MainActivity extends Activity {
     // ---------- Find bar ----------
     View buildFindBar() {
         LinearLayout bar = box(LinearLayout.HORIZONTAL);
-        bar.setBackground(round(surface));
+        bar.setBackground(roundStroke(surface, borderCol));
         bar.setPadding(dp(6), dp(4), dp(6), dp(4));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
@@ -550,163 +606,7 @@ public class MainActivity extends Activity {
         jump(m[0]);
     }
 
-    // ---------- Gutter ----------
-    void updateGutter() {
-        String text = body.getText().toString();
-        int lines = 1;
-        for (int i = 0; i < text.length(); i++) if (text.charAt(i) == '\n') lines++;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 1; i <= lines; i++) {
-            if (i > 1) sb.append('\n');
-            sb.append(i);
-        }
-        lineGutter.setText(sb.toString());
-        lineGutter.post(() -> {
-            if (lineGutter != null && body != null) {
-                gutterSyncing = true;
-                lineGutter.scrollTo(body.getScrollX(), body.getScrollY());
-                gutterSyncing = false;
-            }
-        });
-    }
-
-    int countLines(String s) {
-        int n = 1;
-        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == '\n') n++;
-        return n;
-    }
-
-    int countWords(String s) {
-        String t = s.trim();
-        if (t.isEmpty()) return 0;
-        return t.split("\\s+").length;
-    }
-
-    void updateStats() {
-        String bodyText = body.getText().toString();
-        int chars = bodyText.length();
-        int words = countWords(bodyText);
-        int lines = countLines(bodyText);
-        int minutes = Math.max(1, words / 200);
-        count.setText(chars + " حرف");
-        wordCount.setText(words + " کلمه · " + lines + " خط");
-        readTime.setText("~" + minutes + " دقیقه");
-    }
-
-    // ---------- Undo/Redo ----------
-    void recordHistory() {
-        if (!recording) return;
-        String cur = body.getText().toString();
-        if (!undoStack.isEmpty() && undoStack.get(undoStack.size() - 1).equals(cur)) return;
-        undoStack.add(cur);
-        if (undoStack.size() > 50) undoStack.remove(0);
-        redoStack.clear();
-        updateUndoButtons();
-    }
-
-    void undo() {
-        if (undoStack.size() < 2) return;
-        String cur = undoStack.remove(undoStack.size() - 1);
-        redoStack.add(cur);
-        recording = false;
-        body.setText(undoStack.get(undoStack.size() - 1));
-        body.setSelection(body.length());
-        recording = true;
-        updateUndoButtons();
-    }
-
-    void redo() {
-        if (redoStack.isEmpty()) return;
-        String next = redoStack.remove(redoStack.size() - 1);
-        undoStack.add(next);
-        recording = false;
-        body.setText(next);
-        body.setSelection(body.length());
-        recording = true;
-        updateUndoButtons();
-    }
-
-    void updateUndoButtons() {
-        if (undoButton != null) undoButton.setAlpha(undoStack.size() < 2 ? 0.3f : 1f);
-        if (redoButton != null) redoButton.setAlpha(redoStack.isEmpty() ? 0.3f : 1f);
-    }
-
-    // ---------- Icon (امن‌شده) ----------
-    Bitmap icon(String d, int color) {
-        Bitmap b = Bitmap.createBitmap(dp(24), dp(24), Bitmap.Config.ARGB_8888);
-        try {
-            Canvas c = new Canvas(b);
-            c.scale(dp(24) / 24f, dp(24) / 24f);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(1.7f);
-            p.setStrokeCap(Paint.Cap.ROUND);
-            p.setStrokeJoin(Paint.Join.ROUND);
-            p.setColor(color);
-            Path path = new Path();
-            String[] t = d.trim().split("\\s+");
-            int i = 0;
-            while (i < t.length) {
-                String k = t[i++];
-                if (k.equals("Z")) { path.close(); continue; }
-                try {
-                    if (k.equals("M")) {
-                        float x = Float.parseFloat(t[i++]);
-                        float y = Float.parseFloat(t[i++]);
-                        path.moveTo(x, y);
-                    } else if (k.equals("L")) {
-                        float x = Float.parseFloat(t[i++]);
-                        float y = Float.parseFloat(t[i++]);
-                        path.lineTo(x, y);
-                    } else if (k.equals("O")) {
-                        float x = Float.parseFloat(t[i++]);
-                        float y = Float.parseFloat(t[i++]);
-                        float r = Float.parseFloat(t[i++]);
-                        path.addCircle(x, y, r, Path.Direction.CW);
-                    }
-                } catch (Exception ignored) {}
-            }
-            c.drawPath(path, p);
-        } catch (Exception ignored) {}
-        return b;
-    }
-
-    ImageView iconButton(String d, Runnable action) {
-        ImageView v = new ImageView(this);
-        v.setImageBitmap(icon(d, ink));
-        v.setPadding(dp(10), dp(10), dp(10), dp(10));
-        v.setOnClickListener(x -> action.run());
-        return v;
-    }
-
-    View item(String d, String label, Runnable action) {
-        LinearLayout l = box(LinearLayout.VERTICAL);
-        l.setGravity(Gravity.CENTER);
-        l.setPadding(0, dp(8), 0, dp(6));
-        ImageView v = new ImageView(this);
-        v.setImageBitmap(icon(d, ink));
-        l.addView(v);
-        l.addView(text(label, 11, muted));
-        l.setOnClickListener(x -> action.run());
-        return l;
-    }
-
-    // ---------- Lock / Zoom ----------
-    @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        if (overlay != null && overlay.getVisibility() != View.VISIBLE && pinch != null)
-            pinch.onTouchEvent(e);
-        return super.dispatchTouchEvent(e);
-    }
-
-    void zoom(int step) {
-        int size = Math.max(12, Math.min(40, prefs.getInt("size", 17) + step));
-        prefs.edit().putInt("size", size).apply();
-        body.setTextSize(size);
-        paper.setTextSize(size);
-        lineGutter.setTextSize(size);
-        updateGutter();
-    }
-
+    // ---------- قفل و حالت خواندن تمیز ----------
     void toggleLock() {
         int pos = topOffset();
         locked = !locked;
@@ -721,18 +621,80 @@ public class MainActivity extends Activity {
             save();
             hideKeyboard();
             body.clearFocus();
-            paper.setText(body.getText().toString(), TextView.BufferType.SPANNABLE);
+            // فقط سوال‌ها با استایل خوانا
+            String text = body.getText().toString();
+            SpannableString ss = formatQuestions(text);
+            paper.setText(ss, TextView.BufferType.SPANNABLE);
+            // مخفی کردن شماره خط و نوارهای اضافه
+            if (lineGutter != null) lineGutter.setVisibility(View.GONE);
+            body.setVisibility(View.GONE);
+            reader.setVisibility(View.VISIBLE);
+            pasteItem.setVisibility(View.GONE);
+            title.setEnabled(false);
+            undoButton.setVisibility(View.GONE);
+            redoButton.setVisibility(View.GONE);
+            // مخفی کردن نوارهای اضافه در حالت قفل (فقط متن سوال‌ها بمونه)
+            statsBar.setVisibility(View.GONE);
+            bottomBar.setVisibility(View.GONE);
+            findBar.setVisibility(View.GONE);
+            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
+        } else {
+            body.setVisibility(View.VISIBLE);
+            if (lineGutter != null) lineGutter.setVisibility(View.VISIBLE);
+            reader.setVisibility(View.GONE);
+            pasteItem.setVisibility(View.VISIBLE);
+            title.setEnabled(true);
+            undoButton.setVisibility(View.VISIBLE);
+            redoButton.setVisibility(View.VISIBLE);
+            statsBar.setVisibility(View.VISIBLE);
+            bottomBar.setVisibility(View.VISIBLE);
+            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
         }
-        body.setVisibility(locked ? View.GONE : View.VISIBLE);
-        lineGutter.setVisibility(locked ? View.GONE : View.VISIBLE);
-        reader.setVisibility(locked ? View.VISIBLE : View.GONE);
-        pasteItem.setVisibility(locked ? View.GONE : View.VISIBLE);
-        title.setEnabled(!locked);
-        undoButton.setVisibility(locked ? View.GONE : View.VISIBLE);
-        redoButton.setVisibility(locked ? View.GONE : View.VISIBLE);
         String base = "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8 11 L 8 7 L 10 4 L 14 4 L 16 7";
         lockButton.setImageBitmap(icon(locked ? base + " L 16 11" : base,
                 locked ? ACCENT : ink));
+    }
+
+    // استایل‌دهی سوال‌ها: سوال‌ها با رنگ و اموجی، پاسخ‌ها با استایل متفاوت
+    SpannableString formatQuestions(String text) {
+        SpannableString ss = new SpannableString(text);
+        String[] lines = text.split("\n");
+        int pos = 0;
+        for (String line : lines) {
+            int start = pos;
+            int end = pos + line.length();
+            if (line.trim().startsWith("سوال:") || line.trim().startsWith("سؤال:")) {
+                ss.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new ForegroundColorSpan(qColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                ss.setSpan(new RelativeSizeSpan(1.15f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            } else if (line.trim().startsWith("جواب:") || line.trim().startsWith("پاسخ:")) {
+                ss.setSpan(new ForegroundColorSpan(aColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            pos = end + 1;
+        }
+        return ss;
+    }
+
+    // ---------- حالت فوکوس (فقط متن سوال‌ها) ----------
+    void toggleFocus() {
+        focusMode = !focusMode;
+        prefs.edit().putBoolean("focus", focusMode).apply();
+        applyFocus();
+        if (focusMode) toast("حالت فوکوس فعال شد");
+    }
+
+    void applyFocus() {
+        if (focusMode) {
+            if (topBarView != null) topBarView.setVisibility(View.GONE);
+            statsBar.setVisibility(View.GONE);
+            bottomBar.setVisibility(View.GONE);
+            if (lineGutter != null) lineGutter.setVisibility(View.GONE);
+        } else {
+            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
+            statsBar.setVisibility(View.VISIBLE);
+            bottomBar.setVisibility(View.VISIBLE);
+            if (lineGutter != null && !locked) lineGutter.setVisibility(View.VISIBLE);
+        }
     }
 
     int topOffset() {
@@ -756,7 +718,7 @@ public class MainActivity extends Activity {
     View row(Note n) {
         LinearLayout r = box(LinearLayout.VERTICAL);
         r.setPadding(dp(12), dp(10), dp(12), dp(10));
-        if (n.file.equals(editing)) r.setBackground(round(surface));
+        if (n.file.equals(editing)) r.setBackground(roundStroke(surface, borderCol));
 
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
         SpannableString head = new SpannableString(
@@ -838,7 +800,7 @@ public class MainActivity extends Activity {
             Layout l = v.getLayout();
             if (l == null) return;
             int y = l.getLineTop(l.getLineForOffset(Math.min(pos, v.length())));
-            if (locked) reader.scrollTo(0, y);
+            if (locked) reader.smoothScrollTo(0, y);
             else body.scrollTo(0, y);
         }, 150);
     }
@@ -1089,7 +1051,7 @@ public class MainActivity extends Activity {
             if (i == 4) menu(new String[]{"کوچک", "متوسط", "بزرگ"},
                     s -> zoom(14 + s * 4 - prefs.getInt("size", 17)));
             if (i == 5) {
-                prefs.edit().putBoolean("dark", bg != 0xFF1F1E1D).apply();
+                prefs.edit().putBoolean("dark", bg != 0xFF15171C).apply();
                 recreate();
             }
             if (i == 6) openDonatePage();
@@ -1223,7 +1185,8 @@ public class MainActivity extends Activity {
     }
 
     void confirm(String message, Runnable yes) {
-        new AlertDialog.Builder(this).setMessage(message)
+        new AlertDialog.Builder(this)
+                .setMessage(message)
                 .setPositiveButton("بله", (d, i) -> yes.run())
                 .setNegativeButton("خیر", null).show();
     }
