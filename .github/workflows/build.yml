@@ -1,1 +1,31 @@
-۰
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: build
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ github.ref }}' }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create signing key once
+        run: |
+          if [ ! -f app/key.jks ]; then
+            keytool -genkeypair -keystore app/key.jks -storepass android -keypass android -alias k -keyalg RSA -keysize 2048 -validity 10000 -dname CN=Daftar
+            git config user.name actions
+            git config user.email actions@github.com
+            git add -f app/key.jks
+            git commit -m "add signing key"
+            git push
+          fi
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: Daftar-apk, path: app/build/outputs/apk/debug/*.apk }
