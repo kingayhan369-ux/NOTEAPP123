@@ -4,7 +4,6 @@ import android.app.*;
 import android.content.*;
 import android.content.ClipboardManager;
 import android.graphics.*;
-import android.os.Build;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
@@ -20,18 +19,23 @@ import java.util.function.Consumer;
 import java.util.zip.*;
 
 public class MainActivity extends Activity {
+
     static final String TRASH = ".trash", MAIN = "عمومی";
     static final int ACCENT = 0xFFC96442, IMPORT = 1, BACKUP = 2, RESTORE = 3;
-    static class Note { File file; String title, body, nt, nb; }
+
+    static class Note {
+        File file;
+        String title, body, nt, nb;
+    }
 
     File root, editing;
     String folder, query = "", lastFind = "";
-    int bg, surface, ink, muted;
-    EditText title, body;
+    int bg, surface, ink, muted, cardBg;
+    EditText title, body, lineGutter;
     TextView count, header, paper;
     ScrollView reader;
-    ImageView lockButton;
-    View pasteItem;
+    ImageView lockButton, undoButton, redoButton;
+    View pasteItem, findBar, bottomBar;
     boolean locked;
     int findAt = -1;
     float zoomScale = 1;
@@ -43,42 +47,85 @@ public class MainActivity extends Activity {
     final List<Note> all = new ArrayList<>(), shown = new ArrayList<>();
     SharedPreferences prefs;
 
-    @Override protected void onCreate(Bundle state) {
+    // Undo/redo history
+    final List<String> undoStack = new ArrayList<>();
+    final List<String> redoStack = new ArrayList<>();
+    boolean recording = true;
+
+    // Find bar
+    EditText findInput;
+    int findIndex = 0;
+    final List<int[]> findMatches = new ArrayList<>();
+
+    @Override
+    protected void onCreate(Bundle state) {
         prefs = getSharedPreferences("p", 0);
-        boolean dark = prefs.getBoolean("dark", (getResources().getConfiguration().uiMode & 0x30) == 0x20);
-        setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+        boolean dark = prefs.getBoolean("dark",
+                (getResources().getConfiguration().uiMode & 0x30) == 0x20);
+        setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar
+                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
         super.onCreate(state);
+
         bg = dark ? 0xFF1F1E1D : 0xFFFAF9F5;
         surface = dark ? 0xFF30302E : 0xFFEFEDE5;
+        cardBg = dark ? 0xFF262624 : 0xFFFFFFFF;
         ink = dark ? 0xFFF5F4EF : 0xFF1F1E1D;
         muted = dark ? 0xFFA6A39A : 0xFF73726C;
+
         getWindow().setStatusBarColor(bg);
         getWindow().setNavigationBarColor(bg);
         getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : 0x2010);
         getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+
         root = new File(getFilesDir(), "notes");
         if (!root.exists()) dir("نمونه سوال");
-        dir(MAIN); dir(TRASH);
+        dir(MAIN);
+        dir(TRASH);
+
         build();
+
         File last = new File(prefs.getString("last", ""));
         if (last.isFile()) open(last);
-        else { open(newFile(MAIN)); showDrawer(); }
+        else {
+            open(newFile(MAIN));
+            showDrawer();
+        }
         if (state == null) receive(getIntent());
     }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
     @Override protected void onPause() { save(); super.onPause(); }
+
     @Override public void onBackPressed() {
-        if (overlay.getVisibility() == View.VISIBLE) overlay.setVisibility(View.GONE); else super.onBackPressed();
+        if (findBar.getVisibility() == View.VISIBLE) {
+            closeFind();
+            return;
+        }
+        if (overlay.getVisibility() == View.VISIBLE) {
+            overlay.setVisibility(View.GONE);
+            return;
+        }
+        if (!locked && !undoStack.isEmpty() && undoStack.get(undoStack.size() - 1).equals(body.getText().toString())) {
+            // normal back
+        }
+        super.onBackPressed();
     }
 
-    // ---------- ui helpers ----------
+    // ---------- UI helpers ----------
     int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
     GradientDrawable round(int color) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(14));
+        return g;
+    }
+
+    GradientDrawable roundStroke(int color, int stroke) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(14));
+        g.setStroke(dp(1), stroke);
         return g;
     }
 
@@ -109,7 +156,7 @@ public class MainActivity extends Activity {
         e.setHintTextColor(muted);
         e.setBackground(null);
         e.setHighlightColor(0x66C96442);
-        if (Build.VERSION.SDK_INT >= 29) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
             GradientDrawable cursor = round(ACCENT);
             cursor.setSize(dp(3), 0);
             e.setTextCursorDrawable(cursor);
@@ -138,98 +185,172 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ---------- build main screen ----------
     void build() {
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
+
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
+        // Top bar
         LinearLayout top = box(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(4), dp(6), dp(4), dp(6));
         top.addView(iconButton("M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 14 17", this::showDrawer));
+
         title = field("نام یادداشت", 17);
         title.setSingleLine();
         title.setTypeface(Typeface.DEFAULT_BOLD);
         top.addView(title, lp(0, -2, 1, 0));
-        top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12", () -> open(newFile(target()))));
+
+        top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12",
+                () -> { save(); open(newFile(target())); }));
+
+        // Undo / Redo
+        undoButton = iconButton("M 9 10 L 5 14 L 9 18 M 5 14 L 15 14 A 5 5 0 0 1 15 24 L 11 24",
+                this::undo);
+        top.addView(undoButton);
+        redoButton = iconButton("M 15 10 L 19 14 L 15 18 M 19 14 L 9 14 A 5 5 0 0 0 9 24 L 13 24",
+                this::redo);
+        top.addView(redoButton);
+
+        // Lock
         lockButton = iconButton("M 5 12 L 19 12", this::toggleLock);
         top.addView(lockButton);
+
+        // Menu
         top.addView(iconButton("O 12 5 1 O 12 12 1 O 12 19 1", this::noteMenu));
+
         page.addView(top, lp(-1, -2, 0, 4));
 
+        // Find bar (hidden initially)
+        findBar = buildFindBar();
+        findBar.setVisibility(View.GONE);
+        page.addView(findBar, lp(-1, -2, 0, 0));
+
+        // Editor card
         FrameLayout card = new FrameLayout(this);
-        GradientDrawable sheet = round(bg == 0xFF1F1E1D ? 0xFF262624 : 0xFFFFFFFF);
-        sheet.setStroke(dp(1), surface);
-        card.setBackground(sheet);
+        card.setBackground(roundStroke(cardBg, surface));
+
+        // Line gutter + body editor
+        LinearLayout editRow = box(LinearLayout.HORIZONTAL);
+
+        lineGutter = field("", prefs.getInt("size", 17));
+        lineGutter.setEnabled(false);
+        lineGutter.setGravity(Gravity.TOP | Gravity.END);
+        lineGutter.setPadding(dp(10), dp(14), dp(8), dp(14));
+        lineGutter.setTextColor(muted);
+        lineGutter.setTypeface(Typeface.MONOSPACE);
+        lineGutter.setLineSpacing(0, 1.4f);
+        lineGutter.setBackgroundColor(bg == 0xFF1F1E1D ? 0xFF1B1A19 : 0xFFF4F2EC);
+        editRow.addView(lineGutter, new LinearLayout.LayoutParams(dp(44), -1));
+
         body = field("متن را بنویس یا بچسبان…", prefs.getInt("size", 17));
         body.setGravity(Gravity.TOP | Gravity.START);
         body.setLineSpacing(0, 1.4f);
-        body.setPadding(dp(18), dp(14), dp(18), dp(14));
-        card.addView(body, new FrameLayout.LayoutParams(-1, -1));
+        body.setPadding(dp(14), dp(14), dp(18), dp(14));
+        body.setTypeface(Typeface.MONOSPACE);
+        editRow.addView(body, new LinearLayout.LayoutParams(0, -1, 1));
+
+        card.addView(editRow, new FrameLayout.LayoutParams(-1, -1));
+
+        // Reading panel
         paper = text("", prefs.getInt("size", 17), ink);
         paper.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
         paper.setLineSpacing(0, 1.4f);
         paper.setPadding(dp(18), dp(14), dp(18), dp(14));
         paper.setTextIsSelectable(true);
+        paper.setTypeface(Typeface.DEFAULT);
         reader = new ScrollView(this);
         reader.addView(paper);
+        reader.setVisibility(View.GONE);
         card.addView(reader, new FrameLayout.LayoutParams(-1, -1));
+
         page.addView(card, lp(-1, 0, 1, 8));
+
         count = text("", 11, muted);
         count.setGravity(Gravity.CENTER);
         page.addView(count);
-        watch(body, () -> count.setText(body.length() + " حرف"));
+        watch(body, () -> {
+            updateGutter();
+            count.setText(body.length() + " حرف · " + countLines(body.getText().toString()) + " خط");
+            recordHistory();
+        });
+        watch(title, () -> recordHistory());
 
-        LinearLayout bottom = box(LinearLayout.HORIZONTAL);
-        bottom.setBackground(round(surface));
-        bottom.addView(item("M 9 9 L 19 9 L 19 20 L 9 20 Z M 15 9 L 15 4 L 5 4 L 5 15 L 9 15", "کپی", () -> {
+        // Bottom action bar
+        bottomBar = box(LinearLayout.HORIZONTAL);
+        bottomBar.setBackground(round(surface));
+        bottomBar.addView(item("M 9 9 L 19 9 L 19 20 L 9 20 Z M 15 9 L 15 4 L 5 4 L 5 15 L 9 15",
+                "کپی", () -> {
             clipboard().setPrimaryClip(ClipData.newPlainText("note", body.getText().toString()));
             toast("کپی شد");
         }), lp(0, -2, 1, 0));
-        pasteItem = item("M 6 5 L 18 5 L 18 21 L 6 21 Z M 9 3 L 15 3 L 15 7 L 9 7 Z", "چسباندن", () -> {
+
+        pasteItem = item("M 6 5 L 18 5 L 18 21 L 6 21 Z M 9 3 L 15 3 L 15 7 L 9 7 Z",
+                "چسباندن", () -> {
             ClipData c = clipboard().getPrimaryClip();
             if (c != null) body.append((body.length() > 0 ? "\n" : "") + c.getItemAt(0).coerceToText(this));
         });
-        bottom.addView(pasteItem, lp(0, -2, 1, 0));
-        bottom.addView(item("O 11 11 6 M 15.5 15.5 L 20 20", "یافتن", this::find), lp(0, -2, 1, 0));
-        bottom.addView(item("M 5 12 L 19 12", "ریزتر", () -> zoom(-2)), lp(0, -2, 1, 0));
-        bottom.addView(item("M 12 5 L 12 19 M 5 12 L 19 12", "درشت‌تر", () -> zoom(2)), lp(0, -2, 1, 0));
-        bottom.addView(item("M 12 15 L 12 4 M 8 8 L 12 4 L 16 8 M 5 13 L 5 20 L 19 20 L 19 13", "ارسال", () -> startActivity(Intent.createChooser(
-                new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, body.getText().toString()), "ارسال"))), lp(0, -2, 1, 0));
-        page.addView(bottom, lp(-1, -2, 0, 8));
-        frame.addView(page);
-        pinch = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            @Override public boolean onScale(ScaleGestureDetector d) {
-                zoomScale *= d.getScaleFactor();
-                if (zoomScale > 1.1f || zoomScale < 0.9f) { zoom(zoomScale > 1 ? 1 : -1); zoomScale = 1; }
-                return true;
-            }
-        });
+        bottomBar.addView(pasteItem, lp(0, -2, 1, 0));
 
+        bottomBar.addView(item("O 11 11 6 M 15.5 15.5 L 20 20", "یافتن", this::openFind), lp(0, -2, 1, 0));
+        bottomBar.addView(item("M 5 12 L 19 12", "ریزتر", () -> zoom(-2)), lp(0, -2, 1, 0));
+        bottomBar.addView(item("M 12 5 L 12 19 M 5 12 L 19 12", "درشت‌تر", () -> zoom(2)), lp(0, -2, 1, 0));
+        bottomBar.addView(item("M 12 15 L 12 4 M 8 8 L 12 4 L 16 8 M 5 13 L 5 20 L 19 20 L 19 13",
+                "ارسال", () -> startActivity(Intent.createChooser(
+                        new Intent(Intent.ACTION_SEND).setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, body.getText().toString()), "ارسال"))),
+                lp(0, -2, 1, 0));
+
+        page.addView(bottomBar, lp(-1, -2, 0, 8));
+
+        frame.addView(page);
+
+        pinch = new ScaleGestureDetector(this,
+                new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override public boolean onScale(ScaleGestureDetector d) {
+                        zoomScale *= d.getScaleFactor();
+                        if (zoomScale > 1.1f || zoomScale < 0.9f) {
+                            zoom(zoomScale > 1 ? 1 : -1);
+                            zoomScale = 1;
+                        }
+                        return true;
+                    }
+                });
+
+        // Drawer overlay
         overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0x99000000);
         overlay.setVisibility(View.GONE);
         overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
+
         panel = box(LinearLayout.VERTICAL);
         panel.setBackgroundColor(bg);
         panel.setClickable(true);
         panel.setPadding(dp(12), dp(12), dp(12), dp(8));
+
         header = text("", 22, ink);
         header.setTypeface(Typeface.SERIF, Typeface.BOLD);
         panel.addView(header, lp(-1, -2, 0, 6));
+
         EditText search = field("جستجو در همه یادداشت‌ها", 15);
         search.setSingleLine();
         search.setBackground(round(surface));
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
         panel.addView(search, lp(-1, -2, 0, 4));
         watch(search, () -> { query = search.getText().toString(); filter(); });
+
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         chips = box(LinearLayout.HORIZONTAL);
         scroll.addView(chips);
         panel.addView(scroll);
 
         adapter = new ArrayAdapter<Note>(this, 0, shown) {
-            @Override public View getView(int i, View v, ViewGroup parent) { return row(shown.get(i)); }
+            @Override public View getView(int i, View v, ViewGroup parent) {
+                return row(shown.get(i));
+            }
         };
         ListView list = new ListView(this);
         list.setAdapter(adapter);
@@ -242,14 +363,155 @@ public class MainActivity extends Activity {
             }
         });
         panel.addView(list, lp(-1, 0, 1, 0));
-        panel.addView(button("+ یادداشت جدید", ACCENT, -1, () -> open(newFile(target()))), lp(-1, -2, 0, 4));
-        panel.addView(button("تنظیمات و پشتیبان", bg, muted, this::settings), lp(-1, -2, 0, 0));
-        int width = Math.min(dp(360), getResources().getDisplayMetrics().widthPixels * 86 / 100);
+
+        panel.addView(button("+ یادداشت جدید", ACCENT, -1,
+                () -> open(newFile(target()))), lp(-1, -2, 0, 4));
+        panel.addView(button("تنظیمات و پشتیبان", bg, muted,
+                this::settings), lp(-1, -2, 0, 0));
+
+        int width = Math.min(dp(360),
+                getResources().getDisplayMetrics().widthPixels * 86 / 100);
         overlay.addView(panel, new FrameLayout.LayoutParams(width, -1, Gravity.START));
+
         frame.addView(overlay);
+
         setContentView(frame);
     }
 
+    View buildFindBar() {
+        LinearLayout bar = box(LinearLayout.HORIZONTAL);
+        bar.setBackground(round(surface));
+        bar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+
+        findInput = field("جستجو در این یادداشت", 14);
+        findInput.setSingleLine();
+        findInput.setBackground(null);
+        bar.addView(findInput, lp(0, -2, 1, 0));
+
+        bar.addView(button("↑", bg, ink, () -> moveFind(-1)), lp(-2, -2, 0, 2));
+        bar.addView(button("↓", bg, ink, () -> moveFind(1)), lp(-2, -2, 0, 2));
+        bar.addView(button("×", bg, muted, this::closeFind), lp(-2, -2, 0, 2));
+
+        watch(findInput, () -> { performFind(); });
+        return bar;
+    }
+
+    void openFind() {
+        findBar.setVisibility(View.VISIBLE);
+        findInput.requestFocus();
+        findInput.setText(lastFind);
+        findInput.selectAll();
+        showKeyboard(findInput);
+        performFind();
+    }
+
+    void closeFind() {
+        findBar.setVisibility(View.GONE);
+        hideKeyboard();
+        // clear all highlights
+        Spannable t = locked ? (Spannable) paper.getText() : body.getText();
+        for (Object o : t.getSpans(0, t.length(), BackgroundColorSpan.class)) t.removeSpan(o);
+        findMatches.clear();
+    }
+
+    void performFind() {
+        String term = findInput.getText().toString();
+        lastFind = term;
+        findMatches.clear();
+        Spannable t = locked ? (Spannable) paper.getText() : body.getText();
+        for (Object o : t.getSpans(0, t.length(), BackgroundColorSpan.class)) t.removeSpan(o);
+        if (term.isEmpty()) return;
+
+        String full = t.toString();
+        int idx = 0;
+        while ((idx = full.indexOf(term, idx)) >= 0) {
+            t.setSpan(new BackgroundColorSpan(0x66C96442), idx, idx + term.length(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            findMatches.add(new int[]{idx, idx + term.length()});
+            idx += term.length();
+        }
+        findIndex = 0;
+        if (!findMatches.isEmpty()) jump(findMatches.get(0)[0]);
+        toast(findMatches.size() + " مورد");
+    }
+
+    void moveFind(int dir) {
+        if (findMatches.isEmpty()) return;
+        findIndex = (findIndex + dir + findMatches.size()) % findMatches.size();
+        int[] m = findMatches.get(findIndex);
+        // highlight active
+        Spannable t = locked ? (Spannable) paper.getText() : body.getText();
+        for (Object o : t.getSpans(0, t.length(), BackgroundColorSpan.class))
+            t.removeSpan(o);
+        t.setSpan(new BackgroundColorSpan(0x99C96442), m[0], m[1],
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        jump(m[0]);
+    }
+
+    // ---------- line gutter ----------
+    void updateGutter() {
+        String text = body.getText().toString();
+        int lines = 1;
+        for (int i = 0; i < text.length(); i++) if (text.charAt(i) == '\n') lines++;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= lines; i++) {
+            if (i > 1) sb.append('\n');
+            sb.append(i);
+        }
+        lineGutter.setText(sb.toString());
+        // Sync scroll
+        lineGutter.post(() -> {
+            int y = body.getScrollY();
+            lineGutter.scrollTo(0, y);
+        });
+    }
+
+    int countLines(String s) {
+        int n = 1;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == '\n') n++;
+        return n;
+    }
+
+    // ---------- undo/redo ----------
+    void recordHistory() {
+        if (!recording) return;
+        String cur = body.getText().toString();
+        if (!undoStack.isEmpty() && undoStack.get(undoStack.size() - 1).equals(cur)) return;
+        undoStack.add(cur);
+        if (undoStack.size() > 50) undoStack.remove(0);
+        redoStack.clear();
+        updateUndoButtons();
+    }
+
+    void undo() {
+        if (undoStack.size() < 2) return;
+        String cur = undoStack.remove(undoStack.size() - 1);
+        redoStack.add(cur);
+        recording = false;
+        body.setText(undoStack.get(undoStack.size() - 1));
+        body.setSelection(body.length());
+        recording = true;
+        updateUndoButtons();
+    }
+
+    void redo() {
+        if (redoStack.isEmpty()) return;
+        String next = redoStack.remove(redoStack.size() - 1);
+        undoStack.add(next);
+        recording = false;
+        body.setText(next);
+        body.setSelection(body.length());
+        recording = true;
+        updateUndoButtons();
+    }
+
+    void updateUndoButtons() {
+        undoButton.setAlpha(undoStack.size() < 2 ? 0.3f : 1f);
+        redoButton.setAlpha(redoStack.isEmpty() ? 0.3f : 1f);
+    }
+
+    // ---------- icon ----------
     Bitmap icon(String d, int color) {
         Bitmap b = Bitmap.createBitmap(dp(24), dp(24), Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(b);
@@ -305,6 +567,8 @@ public class MainActivity extends Activity {
         prefs.edit().putInt("size", size).apply();
         body.setTextSize(size);
         paper.setTextSize(size);
+        lineGutter.setTextSize(size);
+        updateGutter();
     }
 
     void toggleLock() {
@@ -324,38 +588,42 @@ public class MainActivity extends Activity {
             paper.setText(body.getText().toString(), TextView.BufferType.SPANNABLE);
         }
         body.setVisibility(locked ? View.GONE : View.VISIBLE);
+        lineGutter.setVisibility(locked ? View.GONE : View.VISIBLE);
         reader.setVisibility(locked ? View.VISIBLE : View.GONE);
         pasteItem.setVisibility(locked ? View.GONE : View.VISIBLE);
         title.setEnabled(!locked);
+        undoButton.setVisibility(locked ? View.GONE : View.VISIBLE);
+        redoButton.setVisibility(locked ? View.GONE : View.VISIBLE);
         String base = "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8 11 L 8 7 L 10 4 L 14 4 L 16 7";
         lockButton.setImageBitmap(icon(locked ? base + " L 16 11" : base, locked ? ACCENT : ink));
     }
 
     int topOffset() {
         Layout l = locked ? paper.getLayout() : body.getLayout();
-        return l == null ? 0 : l.getLineStart(l.getLineForVertical(locked ? reader.getScrollY() : body.getScrollY()));
-    }
-
-    void find() {
-        ask("کلمه در این متن", lastFind, w -> {
-            lastFind = w;
-            Spannable t = locked ? (Spannable) paper.getText() : body.getText();
-            for (Object o : t.getSpans(0, t.length(), BackgroundColorSpan.class)) t.removeSpan(o);
-            findAt = mark(t, new String[]{norm(w, null)}, locked ? findAt : body.getSelectionStart());
-            if (findAt < 0) toast("پیدا نشد"); else jump(findAt);
-        });
+        return l == null ? 0 : l.getLineStart(l.getLineForVertical(
+                locked ? reader.getScrollY() : body.getScrollY()));
     }
 
     void hideKeyboard() {
-        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(body.getWindowToken(), 0);
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .hideSoftInputFromWindow(body.getWindowToken(), 0);
     }
 
+    void showKeyboard(EditText e) {
+        e.requestFocus();
+        ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    // ---------- list rows ----------
     View row(Note n) {
         LinearLayout r = box(LinearLayout.VERTICAL);
         r.setPadding(dp(12), dp(10), dp(12), dp(10));
         if (n.file.equals(editing)) r.setBackground(round(surface));
+
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
-        SpannableString head = new SpannableString((n.file.getName().startsWith("!") ? "📌 " : "") + name);
+        SpannableString head = new SpannableString(
+                (n.file.getName().startsWith("!") ? "📌 " : "") + name);
         int start = 0;
         String[] w = words();
         if (!w[0].isEmpty()) {
@@ -364,8 +632,10 @@ public class MainActivity extends Activity {
             if (at >= 0) start = Math.max(0, map[at] - 30);
             mark(head, w, -1);
         }
-        SpannableString snippet = new SpannableString(n.body.substring(start, Math.min(n.body.length(), start + 90)).replace('\n', ' '));
+        SpannableString snippet = new SpannableString(
+                n.body.substring(start, Math.min(n.body.length(), start + 90)).replace('\n', ' '));
         if (!w[0].isEmpty()) mark(snippet, w, -1);
+
         TextView a = text("", 16, ink), b = text("", 13, muted);
         a.setText(head);
         b.setText(snippet);
@@ -390,7 +660,8 @@ public class MainActivity extends Activity {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if ((c >= 0x64B && c <= 0x65F) || c == 0x670 || c == 0x640 || c == 0x200C || c == 0x200F) continue;
+            if ((c >= 0x64B && c <= 0x65F) || c == 0x670 || c == 0x640 ||
+                    c == 0x200C || c == 0x200F) continue;
             if (c == 'ي' || c == 'ى' || c == 'ئ') c = 'ی';
             else if (c == 'ك') c = 'ک';
             else if (c == 'ة' || c == 'ۀ') c = 'ه';
@@ -413,7 +684,8 @@ public class MainActivity extends Activity {
             if (w.isEmpty()) continue;
             for (int i = n.indexOf(w); i >= 0; i = n.indexOf(w, i + w.length())) {
                 int p = map[i];
-                s.setSpan(new BackgroundColorSpan(0x66C96442), p, map[i + w.length() - 1] + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                s.setSpan(new BackgroundColorSpan(0x66C96442), p,
+                        map[i + w.length() - 1] + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (first < 0 || p < first) first = p;
                 if (p > after && (next < 0 || p < next)) next = p;
             }
@@ -428,7 +700,8 @@ public class MainActivity extends Activity {
             Layout l = v.getLayout();
             if (l == null) return;
             int y = l.getLineTop(l.getLineForOffset(Math.min(pos, v.length())));
-            if (locked) reader.scrollTo(0, y); else body.scrollTo(0, y);
+            if (locked) reader.scrollTo(0, y);
+            else body.scrollTo(0, y);
         }, 150);
     }
 
@@ -437,7 +710,8 @@ public class MainActivity extends Activity {
 
     List<String> folders() {
         List<String> list = new ArrayList<>();
-        for (File f : root.listFiles()) if (!f.getName().startsWith(".")) list.add(f.getName());
+        for (File f : root.listFiles())
+            if (!f.getName().startsWith(".")) list.add(f.getName());
         Collections.sort(list);
         return list;
     }
@@ -457,8 +731,9 @@ public class MainActivity extends Activity {
         n = new Note();
         n.file = f;
         String all = "";
-        try { if (f.isFile()) all = new String(Files.readAllBytes(f.toPath()), "UTF-8"); }
-        catch (IOException e) { toast("خواندن نشد"); }
+        try {
+            if (f.isFile()) all = new String(Files.readAllBytes(f.toPath()), "UTF-8");
+        } catch (IOException e) { toast("خواندن نشد"); }
         String[] p = all.split("\n", 2);
         n.title = p[0];
         n.body = p.length > 1 ? p[1] : "";
@@ -481,14 +756,24 @@ public class MainActivity extends Activity {
         save();
         editing = f;
         Note n = read(f);
+        recording = false;
         title.setText(n.title);
         body.setText(n.body);
+        body.setSelection(body.length());
+        undoStack.clear();
+        redoStack.clear();
+        undoStack.add(n.body);
+        updateUndoButtons();
+        recording = true;
+
         prefs.edit().putString("last", f.getPath()).apply();
         overlay.setVisibility(View.GONE);
         body.clearFocus();
         locked = f.exists() && prefs.getBoolean("lock", false);
         findAt = -1;
+        findBar.setVisibility(View.GONE);
         applyLock();
+        updateGutter();
         reader.scrollTo(0, 0);
     }
 
@@ -511,7 +796,8 @@ public class MainActivity extends Activity {
         for (String name : folder == null ? folders() : Collections.singletonList(folder))
             for (File f : dir(name).listFiles()) all.add(read(f));
         all.sort((a, b) -> {
-            boolean x = a.file.getName().startsWith("!"), y = b.file.getName().startsWith("!");
+            boolean x = a.file.getName().startsWith("!"),
+                    y = b.file.getName().startsWith("!");
             return x != y ? (x ? -1 : 1) : Long.compare(b.file.lastModified(), a.file.lastModified());
         });
         header.setText("دفتر من (" + all.size() + ")");
@@ -530,20 +816,23 @@ public class MainActivity extends Activity {
             for (String s : w) ok &= n.nt.contains(s) || n.nb.contains(s);
             if (ok) shown.add(n);
         }
-        if (!w[0].isEmpty()) shown.sort((a, b) -> Boolean.compare(b.nt.contains(w[0]), a.nt.contains(w[0])));
+        if (!w[0].isEmpty())
+            shown.sort((a, b) -> Boolean.compare(b.nt.contains(w[0]), a.nt.contains(w[0])));
         adapter.notifyDataSetChanged();
     }
 
     void chip(String label, String value) {
         boolean on = Objects.equals(folder, value);
-        TextView c = button(label, on ? ACCENT : surface, on ? -1 : ink, () -> { folder = value; refresh(); });
+        TextView c = button(label, on ? ACCENT : surface, on ? -1 : ink,
+                () -> { folder = value; refresh(); });
         chips.addView(c, lp(-2, -2, 0, 3));
         if (value != null && !value.equals(TRASH) && !value.equals(MAIN))
             c.setOnLongClickListener(v -> {
                 menu(new String[]{"تغییر نام پوشه", "حذف پوشه"}, i -> {
                     if (i == 0) ask("نام پوشه", value, s -> {
                         String name = clean(s);
-                        if (!name.isEmpty() && dir(value).renameTo(new File(root, name))) folder = name;
+                        if (!name.isEmpty() && dir(value).renameTo(new File(root, name)))
+                            folder = name;
                         else toast("این نام ممکن نیست");
                         afterFolderChange();
                     });
@@ -577,10 +866,12 @@ public class MainActivity extends Activity {
         save();
         if (!editing.exists()) { toast("یادداشت خالی است"); return; }
         boolean trashed = editing.getParentFile().getName().equals(TRASH);
-        menu(new String[]{"سنجاق / برداشتن سنجاق", "انتقال / بازیابی", trashed ? "حذف همیشگی" : "انتقال به سطل زباله"}, i -> {
+        menu(new String[]{"سنجاق / برداشتن سنجاق", "انتقال / بازیابی",
+                trashed ? "حذف همیشگی" : "انتقال به سطل زباله"}, i -> {
             if (i == 0) {
                 String n = editing.getName();
-                File to = new File(editing.getParentFile(), n.startsWith("!") ? n.substring(1) : "!" + n);
+                File to = new File(editing.getParentFile(),
+                        n.startsWith("!") ? n.substring(1) : "!" + n);
                 if (editing.renameTo(to)) editing = to;
                 prefs.edit().putString("last", editing.getPath()).apply();
                 toast("انجام شد");
@@ -593,7 +884,10 @@ public class MainActivity extends Activity {
                     prefs.edit().putString("last", to.getPath()).apply();
                     toast("منتقل شد");
                 });
-            } else if (trashed) confirm("برای همیشه حذف شود؟", () -> { editing.delete(); discard(); });
+            } else if (trashed) confirm("برای همیشه حذف شود؟", () -> {
+                editing.delete();
+                discard();
+            });
             else { move(editing, TRASH); discard(); }
         });
     }
@@ -606,7 +900,9 @@ public class MainActivity extends Activity {
     }
 
     void settings() {
-        menu(new String[]{"پوشه جدید", "وارد کردن فایل‌های متنی", "پشتیبان‌گیری", "بازیابی پشتیبان", "اندازه قلم", "حالت تیره / روشن"}, i -> {
+        menu(new String[]{"پوشه جدید", "وارد کردن فایل‌های متنی",
+                "پشتیبان‌گیری", "بازیابی پشتیبان", "اندازه قلم",
+                "حالت تیره / روشن"}, i -> {
             if (i == 0) ask("نام پوشه", "", s -> {
                 if (clean(s).isEmpty()) return;
                 folder = clean(s);
@@ -616,9 +912,8 @@ public class MainActivity extends Activity {
             if (i == 1) pick(Intent.ACTION_OPEN_DOCUMENT, "text/*", IMPORT);
             if (i == 2) pick(Intent.ACTION_CREATE_DOCUMENT, "application/zip", BACKUP);
             if (i == 3) pick(Intent.ACTION_OPEN_DOCUMENT, "application/zip", RESTORE);
-            if (i == 4) menu(new String[]{"کوچک", "متوسط", "بزرگ"}, s -> {
-                zoom(14 + s * 4 - prefs.getInt("size", 17));
-            });
+            if (i == 4) menu(new String[]{"کوچک", "متوسط", "بزرگ"},
+                    s -> zoom(14 + s * 4 - prefs.getInt("size", 17)));
             if (i == 5) { prefs.edit().putBoolean("dark", bg != 0xFF1F1E1D).apply(); recreate(); }
         });
     }
@@ -629,7 +924,8 @@ public class MainActivity extends Activity {
         CharSequence s = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
         Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM);
         try {
-            if (s == null && u != null) s = new String(bytes(getContentResolver().openInputStream(u)), "UTF-8");
+            if (s == null && u != null)
+                s = new String(bytes(getContentResolver().openInputStream(u)), "UTF-8");
         } catch (Exception e) { toast("خواندن متن نشد"); }
         if (s == null) return;
         String t = s.toString(), first = t.trim().split("\n", 2)[0];
@@ -650,7 +946,8 @@ public class MainActivity extends Activity {
         save();
         Intent i = new Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType(type);
         if (code == IMPORT) i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-        if (code == BACKUP) i.putExtra(Intent.EXTRA_TITLE, "daftar-" + System.currentTimeMillis() + ".zip");
+        if (code == BACKUP)
+            i.putExtra(Intent.EXTRA_TITLE, "daftar-" + System.currentTimeMillis() + ".zip");
         startActivityForResult(i, code);
     }
 
@@ -660,18 +957,22 @@ public class MainActivity extends Activity {
             if (code == IMPORT) {
                 ClipData c = data.getClipData();
                 int total = c == null ? 1 : c.getItemCount();
-                for (int i = 0; i < total; i++) importFile(c == null ? data.getData() : c.getItemAt(i).getUri());
+                for (int i = 0; i < total; i++)
+                    importFile(c == null ? data.getData() : c.getItemAt(i).getUri());
                 toast(total + " فایل وارد شد");
             } else if (code == BACKUP) {
-                try (ZipOutputStream zip = new ZipOutputStream(getContentResolver().openOutputStream(data.getData()))) {
-                    for (File d : root.listFiles()) for (File f : d.listFiles()) {
-                        zip.putNextEntry(new ZipEntry(d.getName() + "/" + f.getName()));
-                        zip.write(Files.readAllBytes(f.toPath()));
-                    }
+                try (ZipOutputStream zip = new ZipOutputStream(
+                        getContentResolver().openOutputStream(data.getData()))) {
+                    for (File d : root.listFiles())
+                        for (File f : d.listFiles()) {
+                            zip.putNextEntry(new ZipEntry(d.getName() + "/" + f.getName()));
+                            zip.write(Files.readAllBytes(f.toPath()));
+                        }
                 }
                 toast("پشتیبان ساخته شد");
             } else {
-                try (ZipInputStream zip = new ZipInputStream(getContentResolver().openInputStream(data.getData()))) {
+                try (ZipInputStream zip = new ZipInputStream(
+                        getContentResolver().openInputStream(data.getData()))) {
                     for (ZipEntry e; (e = zip.getNextEntry()) != null; ) {
                         String[] p = e.getName().split("/");
                         if (p.length != 2 || p[0].equals("..") || p[1].equals("..")) continue;
@@ -687,8 +988,10 @@ public class MainActivity extends Activity {
 
     void importFile(Uri uri) throws IOException {
         String name = "بدون نام";
-        try (android.database.Cursor c = getContentResolver().query(uri, new String[]{"_display_name"}, null, null, null)) {
-            if (c != null && c.moveToFirst()) name = c.getString(0).replaceAll("\\.txt$", "");
+        try (android.database.Cursor c = getContentResolver()
+                .query(uri, new String[]{"_display_name"}, null, null, null)) {
+            if (c != null && c.moveToFirst())
+                name = c.getString(0).replaceAll("\\.txt$", "");
         }
         try (InputStream in = getContentResolver().openInputStream(uri)) {
             write(newFile(target()), name + "\n" + new String(bytes(in), "UTF-8"));
@@ -696,7 +999,9 @@ public class MainActivity extends Activity {
     }
 
     // ---------- dialogs ----------
-    ClipboardManager clipboard() { return (ClipboardManager) getSystemService(CLIPBOARD_SERVICE); }
+    ClipboardManager clipboard() {
+        return (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+    }
 
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
@@ -706,7 +1011,8 @@ public class MainActivity extends Activity {
 
     void confirm(String message, Runnable yes) {
         new AlertDialog.Builder(this).setMessage(message)
-                .setPositiveButton("بله", (d, i) -> yes.run()).setNegativeButton("خیر", null).show();
+                .setPositiveButton("بله", (d, i) -> yes.run())
+                .setNegativeButton("خیر", null).show();
     }
 
     void ask(String hint, String old, Consumer<String> done) {
