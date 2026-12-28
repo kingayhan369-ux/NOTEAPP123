@@ -227,16 +227,13 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
-        // Top bar
         topBarView = buildTopBar();
         page.addView(topBarView, lp(-1, -2, 0, 4));
 
-        // Find bar
         findBar = buildFindBar();
         findBar.setVisibility(View.GONE);
         page.addView(findBar, lp(-1, -2, 0, 0));
 
-        // Editor card
         FrameLayout card = new FrameLayout(this);
         card.setBackground(roundStroke(cardBg, borderCol));
 
@@ -265,7 +262,6 @@ public class MainActivity extends Activity {
 
         card.addView(editRow, new FrameLayout.LayoutParams(-1, -1));
 
-        // Reader
         paper = text("", prefs.getInt("size", 17), ink);
         paper.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
         paper.setLineSpacing(0, 1.6f);
@@ -280,7 +276,6 @@ public class MainActivity extends Activity {
 
         page.addView(card, lp(-1, 0, 1, 8));
 
-        // Stats bar
         statsBar = box(LinearLayout.HORIZONTAL);
         statsBar.setGravity(Gravity.CENTER);
         statsBar.setPadding(dp(8), dp(2), dp(8), dp(2));
@@ -316,7 +311,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        // Bottom bar
         bottomBar = box(LinearLayout.HORIZONTAL);
         bottomBar.setBackground(roundStroke(surface, borderCol));
         bottomBar.addView(item("M 9 9 L 19 9 L 19 20 L 9 20 Z M 15 9 L 15 4 L 5 4 L 5 15 L 9 15",
@@ -362,7 +356,6 @@ public class MainActivity extends Activity {
                     }
                 });
 
-        // Drawer overlay
         overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0x99000000);
         overlay.setVisibility(View.GONE);
@@ -470,6 +463,66 @@ public class MainActivity extends Activity {
         if (autoSaveRun != null) debounceHandler.removeCallbacks(autoSaveRun);
         autoSaveRun = this::save;
         debounceHandler.postDelayed(autoSaveRun, 1000);
+    }
+
+    // ---------- Icon ----------
+    Bitmap icon(String d, int color) {
+        Bitmap b = Bitmap.createBitmap(dp(24), dp(24), Bitmap.Config.ARGB_8888);
+        try {
+            Canvas c = new Canvas(b);
+            c.scale(dp(24) / 24f, dp(24) / 24f);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.7f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setColor(color);
+            Path path = new Path();
+            String[] t = d.trim().split("\\s+");
+            int i = 0;
+            while (i < t.length) {
+                String k = t[i++];
+                if (k.equals("Z")) { path.close(); continue; }
+                try {
+                    if (k.equals("M")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        path.moveTo(x, y);
+                    } else if (k.equals("L")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        path.lineTo(x, y);
+                    } else if (k.equals("O")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        float r = Float.parseFloat(t[i++]);
+                        path.addCircle(x, y, r, Path.Direction.CW);
+                    }
+                } catch (Exception ignored) {}
+            }
+            c.drawPath(path, p);
+        } catch (Exception ignored) {}
+        return b;
+    }
+
+    ImageView iconButton(String d, Runnable action) {
+        ImageView v = new ImageView(this);
+        v.setImageBitmap(icon(d, ink));
+        v.setPadding(dp(10), dp(10), dp(10), dp(10));
+        v.setOnClickListener(x -> action.run());
+        return v;
+    }
+
+    View item(String d, String label, Runnable action) {
+        LinearLayout l = box(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(0, dp(8), 0, dp(6));
+        ImageView v = new ImageView(this);
+        v.setImageBitmap(icon(d, ink));
+        l.addView(v);
+        l.addView(text(label, 11, muted));
+        l.setOnClickListener(x -> action.run());
+        return l;
     }
 
     // ---------- کارت حمایت ----------
@@ -596,6 +649,16 @@ public class MainActivity extends Activity {
         jump(m[0]);
     }
 
+    // ---------- Zoom ----------
+    void zoom(int step) {
+        int size = Math.max(12, Math.min(40, prefs.getInt("size", 17) + step));
+        prefs.edit().putInt("size", size).apply();
+        body.setTextSize(size);
+        paper.setTextSize(size);
+        lineGutter.setTextSize(size);
+        updateGutter();
+    }
+
     // ---------- Lock ----------
     void toggleLock() {
         int pos = topOffset();
@@ -703,6 +766,87 @@ public class MainActivity extends Activity {
         e.requestFocus();
         InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
         if (imm != null) imm.showSoftInput(e, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    // ---------- Undo/Redo ----------
+    void recordHistory() {
+        if (!recording) return;
+        String cur = body.getText().toString();
+        if (!undoStack.isEmpty() && undoStack.get(undoStack.size() - 1).equals(cur)) return;
+        undoStack.add(cur);
+        if (undoStack.size() > 50) undoStack.remove(0);
+        redoStack.clear();
+        updateUndoButtons();
+    }
+
+    void undo() {
+        if (undoStack.size() < 2) return;
+        String cur = undoStack.remove(undoStack.size() - 1);
+        redoStack.add(cur);
+        recording = false;
+        body.setText(undoStack.get(undoStack.size() - 1));
+        body.setSelection(body.length());
+        recording = true;
+        updateUndoButtons();
+    }
+
+    void redo() {
+        if (redoStack.isEmpty()) return;
+        String next = redoStack.remove(redoStack.size() - 1);
+        undoStack.add(next);
+        recording = false;
+        body.setText(next);
+        body.setSelection(body.length());
+        recording = true;
+        updateUndoButtons();
+    }
+
+    void updateUndoButtons() {
+        if (undoButton != null) undoButton.setAlpha(undoStack.size() < 2 ? 0.3f : 1f);
+        if (redoButton != null) redoButton.setAlpha(redoStack.isEmpty() ? 0.3f : 1f);
+    }
+
+    // ---------- Gutter ----------
+    void updateGutter() {
+        String text = body.getText().toString();
+        int lines = 1;
+        for (int i = 0; i < text.length(); i++) if (text.charAt(i) == '\n') lines++;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= lines; i++) {
+            if (i > 1) sb.append('\n');
+            sb.append(i);
+        }
+        lineGutter.setText(sb.toString());
+        lineGutter.post(() -> {
+            if (lineGutter != null && body != null) {
+                gutterSyncing = true;
+                lineGutter.scrollTo(body.getScrollX(), body.getScrollY());
+                gutterSyncing = false;
+            }
+        });
+    }
+
+    int countLines(String s) {
+        int n = 1;
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) == '\n') n++;
+        return n;
+    }
+
+    int countWords(String s) {
+        String t = s.trim();
+        if (t.isEmpty()) return 0;
+        return t.split("\\s+").length;
+    }
+
+    void updateStats() {
+        String bodyText = body.getText().toString();
+        int chars = bodyText.length();
+        int words = countWords(bodyText);
+        int lines = countLines(bodyText);
+        int minutes = Math.max(1, words / 200);
+        count.setText(chars + " حرف");
+        wordCount.setText(words + " کلمه · " + lines + " خط");
+        readTime.setText("~" + minutes + " دقیقه");
     }
 
     // ---------- List rows ----------
