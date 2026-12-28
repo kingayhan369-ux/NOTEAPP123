@@ -1,1 +1,8 @@
-۰
+plugins { id 'com.android.application' }
+android {
+    namespace 'ir.daftar.notes'
+    compileSdk 34
+    defaultConfig { applicationId 'ir.daftar.notes'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+    signingConfigs { debug { storeFile file('key.jks'); storePassword 'android'; keyAlias 'k'; keyPassword 'android' } }
+    sourceSets { main { manifest.srcFile 'AndroidManifest.xml'; java.srcDirs = ['src'] } }
+}
