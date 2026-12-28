@@ -7,6 +7,8 @@ import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.*;
 import android.text.style.BackgroundColorSpan;
 import android.view.*;
@@ -21,6 +23,9 @@ public class MainActivity extends Activity {
 
     static final String TRASH = ".trash", MAIN = "عمومی";
     static final int ACCENT = 0xFFC96442, IMPORT = 1, BACKUP = 2, RESTORE = 3;
+    static final int CAFE_GREEN = 0xFF2ECC71;
+    // آدرس صفحه دونیت (حمایت از سازنده)
+    static final String DONATE_URL = "https://coffeete.ir/Ayhan";
 
     static class Note {
         File file;
@@ -55,7 +60,12 @@ public class MainActivity extends Activity {
     int findIndex = 0;
     final List<int[]> findMatches = new ArrayList<>();
 
-    // scroll sync flag
+    // Debounce برای جستجو (۱.۵ ثانیه)
+    private final Handler debounceHandler = new Handler(Looper.getMainLooper());
+    private Runnable searchDebounce;
+    private Runnable findDebounce;
+    private static final long DELAY = 1500;
+
     private boolean gutterSyncing = false;
 
     @Override
@@ -121,6 +131,13 @@ public class MainActivity extends Activity {
         g.setColor(color);
         g.setCornerRadius(dp(14));
         g.setStroke(dp(1), stroke);
+        return g;
+    }
+
+    GradientDrawable circle(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(color);
         return g;
     }
 
@@ -198,13 +215,12 @@ public class MainActivity extends Activity {
         top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12",
                 () -> { save(); open(newFile(target())); }));
 
-        // Undo (آیکون اصلاح‌شده)
+        // Undo / Redo با آیکون‌های اصلاح‌شده (بدون حرف A)
         undoButton = iconButton(
                 "M 9 5 L 4 10 L 9 15 M 4 10 L 15 10 L 19 12 L 20 15 L 18 19 L 14 20",
                 this::undo);
         top.addView(undoButton);
 
-        // Redo (آیکون اصلاح‌شده)
         redoButton = iconButton(
                 "M 15 5 L 20 10 L 15 15 M 20 10 L 9 10 L 5 12 L 4 15 L 6 19 L 10 20",
                 this::redo);
@@ -239,7 +255,6 @@ public class MainActivity extends Activity {
         lineGutter.setLineSpacing(0, 1.4f);
         lineGutter.setBackgroundColor(accentBg);
         lineGutter.setVerticalScrollBarEnabled(false);
-        // غیرفعال کردن کلیک
         lineGutter.setOnTouchListener((v, e) -> true);
         editRow.addView(lineGutter, new LinearLayout.LayoutParams(dp(46), -1));
 
@@ -287,7 +302,6 @@ public class MainActivity extends Activity {
         });
         watch(title, () -> { recordHistory(); updateStats(); });
 
-        // همگام‌سازی شماره خط با اسکرول ادیتور
         body.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
             if (!gutterSyncing && lineGutter != null) {
                 gutterSyncing = true;
@@ -362,7 +376,14 @@ public class MainActivity extends Activity {
         search.setBackground(round(surface));
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
         panel.addView(search, lp(-1, -2, 0, 4));
-        watch(search, () -> { query = search.getText().toString(); filter(); });
+
+        // جستجوی تأخیری ۱.۵ ثانیه‌ای
+        watch(search, () -> {
+            query = search.getText().toString();
+            if (searchDebounce != null) debounceHandler.removeCallbacks(searchDebounce);
+            searchDebounce = this::filter;
+            debounceHandler.postDelayed(searchDebounce, DELAY);
+        });
 
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         chips = box(LinearLayout.HORIZONTAL);
@@ -389,6 +410,10 @@ public class MainActivity extends Activity {
 
         panel.addView(button("+ یادداشت جدید", ACCENT, -1,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 4));
+
+        // دکمه فنجان قهوه / حمایت از سازنده در دراور
+        panel.addView(coffeeCard(), lp(-1, -2, 0, 4));
+
         panel.addView(button("تنظیمات و پشتیبان", bg, muted,
                 this::settings), lp(-1, -2, 0, 0));
 
@@ -399,6 +424,55 @@ public class MainActivity extends Activity {
         frame.addView(overlay);
 
         setContentView(frame);
+    }
+
+    // ---------- کارت حمایت از سازنده با آیکون فنجان قهوه سبز ----------
+    View coffeeCard() {
+        LinearLayout card = box(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(10), dp(10), dp(10));
+        card.setBackground(roundStroke(surface, surface));
+        card.setOnClickListener(v -> openDonatePage());
+
+        // دایره‌ی سبز با آیکون فنجان قهوه
+        FrameLayout iconCircle = new FrameLayout(this);
+        iconCircle.setBackground(circle(0xFF1F2A24));
+        ImageView coffeeIcon = new ImageView(this);
+        coffeeIcon.setImageBitmap(icon(
+                "M 6 8 L 16 8 L 16 15 Q 16 18 13 18 L 9 18 Q 6 18 6 15 Z " +
+                "M 16 10 L 18 10 Q 20 10 20 12 Q 20 14 18 14 L 16 14 " +
+                "M 5 20 L 17 20",
+                CAFE_GREEN));
+        iconCircle.addView(coffeeIcon, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        card.addView(iconCircle, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        // متن‌ها
+        LinearLayout texts = box(LinearLayout.VERTICAL);
+        texts.setPadding(dp(10), 0, dp(6), 0);
+        TextView t1 = text("حمایت از سازنده", 15, ink);
+        t1.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView t2 = text("یک فنجان قهوه ☕", 12, muted);
+        texts.addView(t1);
+        texts.addView(t2);
+        card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
+
+        // فلش کوچک سمت چپ
+        ImageView arrow = new ImageView(this);
+        arrow.setImageBitmap(icon("M 14 8 L 8 12 L 14 16", muted));
+        card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        return card;
+    }
+
+    // باز کردن لینک دونیت در مرورگر
+    void openDonatePage() {
+        try {
+            Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL));
+            browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(browser);
+        } catch (Exception e) {
+            toast("مرورگر پیدا نشد");
+        }
     }
 
     // ---------- Find bar ----------
@@ -417,7 +491,12 @@ public class MainActivity extends Activity {
         bar.addView(button("↓", bg, ink, () -> moveFind(1)), lp(-2, -2, 0, 2));
         bar.addView(button("×", bg, muted, this::closeFind), lp(-2, -2, 0, 2));
 
-        watch(findInput, () -> performFind());
+        // جستجوی تأخیری ۱.۵ ثانیه‌ای
+        watch(findInput, () -> {
+            if (findDebounce != null) debounceHandler.removeCallbacks(findDebounce);
+            findDebounce = this::performFind;
+            debounceHandler.postDelayed(findDebounce, DELAY);
+        });
         return bar;
     }
 
@@ -438,7 +517,6 @@ public class MainActivity extends Activity {
         findMatches.clear();
     }
 
-    // جستجوی اصلاح‌شده با نرمال‌سازی
     void performFind() {
         String term = findInput.getText().toString();
         lastFind = term;
@@ -490,7 +568,6 @@ public class MainActivity extends Activity {
             sb.append(i);
         }
         lineGutter.setText(sb.toString());
-        // همگام‌سازی افقی هم
         lineGutter.post(() -> {
             if (lineGutter != null && body != null) {
                 gutterSyncing = true;
@@ -580,6 +657,13 @@ public class MainActivity extends Activity {
             float x = Float.parseFloat(t[i++]), y = Float.parseFloat(t[i++]);
             if (k.equals("M")) path.moveTo(x, y);
             else if (k.equals("L")) path.lineTo(x, y);
+            else if (k.equals("Q")) {
+                float cx = Float.parseFloat(t[i++]);
+                float cy = Float.parseFloat(t[i++]);
+                float ex = Float.parseFloat(t[i++]);
+                float ey = Float.parseFloat(t[i++]);
+                path.quadTo(cx, cy, ex, ey);
+            }
             else path.addCircle(x, y, Float.parseFloat(t[i++]), Path.Direction.CW);
         }
         c.drawPath(path, p);
@@ -819,7 +903,6 @@ public class MainActivity extends Activity {
             out.write(s.getBytes("UTF-8"));
             out.close();
             if (!tmp.renameTo(f)) {
-                // fallback: copy
                 FileInputStream in = new FileInputStream(tmp);
                 FileOutputStream o2 = new FileOutputStream(f);
                 byte[] buf = new byte[8192];
@@ -991,7 +1074,7 @@ public class MainActivity extends Activity {
     void settings() {
         menu(new String[]{"پوشه جدید", "وارد کردن فایل‌های متنی",
                 "پشتیبان‌گیری", "بازیابی پشتیبان", "اندازه قلم",
-                "حالت تیره / روشن", "درباره برنامه"}, i -> {
+                "حالت تیره / روشن", "حمایت از سازنده ☕", "درباره برنامه"}, i -> {
             if (i == 0) ask("نام پوشه", "", s -> {
                 if (clean(s).isEmpty()) return;
                 folder = clean(s);
@@ -1007,25 +1090,28 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean("dark", bg != 0xFF1F1E1D).apply();
                 recreate();
             }
-            if (i == 6) showAbout();
+            if (i == 6) openDonatePage();
+            if (i == 7) showAbout();
         });
     }
 
     void showAbout() {
-        new AlertDialog.Builder(this)
-                .setTitle("درباره برنامه")
-                .setMessage("دفتر یادداشت ساده و سریع\n\n" +
-                        "نسخه ۲.۰\n" +
-                        "ساخته شده با ❤️\n\n" +
-                        "ویژگی‌ها:\n" +
-                        "• شماره خط\n" +
-                        "• Undo / Redo\n" +
-                        "• جستجوی پیشرفته\n" +
-                        "• حالت قفل\n" +
-                        "• پشتیبان‌گیری\n" +
-                        "• تم تیره / روشن")
-                .setPositiveButton("باشه", null)
-                .show();
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("درباره برنامه");
+        b.setMessage("دفتر یادداشت ساده و سریع\n\n" +
+                "نسخه ۲.۰\n" +
+                "ساخته شده با ❤️\n\n" +
+                "ویژگی‌ها:\n" +
+                "• شماره خط\n" +
+                "• Undo / Redo\n" +
+                "• جستجوی پیشرفته با تأخیر هوشمند\n" +
+                "• حالت قفل\n" +
+                "• پشتیبان‌گیری ZIP\n" +
+                "• تم تیره / روشن\n" +
+                "• حمایت از سازنده ☕");
+        b.setPositiveButton("حمایت از سازنده ☕", (d, i) -> openDonatePage());
+        b.setNegativeButton("بستن", null);
+        b.show();
     }
 
     // ---------- Import / Backup ----------
