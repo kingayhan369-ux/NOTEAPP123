@@ -19,7 +19,6 @@ import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
 import java.io.*;
-import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.zip.*;
@@ -42,9 +41,9 @@ public class MainActivity extends Activity {
     EditText title, body, lineGutter;
     TextView count, header, paper, wordCount, readTime;
     ScrollView reader;
-    ImageView lockButton, undoButton, redoButton, pinButton;
-    View pasteItem, findBar, lineGutterWrap;
-    LinearLayout bottomBar, statsBar;
+    ImageView lockButton, undoButton, redoButton;
+    View pasteItem, findBar;
+    LinearLayout bottomBar, statsBar, topBarView;
     boolean locked;
     int findAt = -1;
     float zoomScale = 1;
@@ -67,18 +66,12 @@ public class MainActivity extends Activity {
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
     private Runnable searchDebounce;
     private Runnable findDebounce;
+    private Runnable autoSaveRun;
     private static final long DELAY = 1500;
 
     private boolean gutterSyncing = false;
-
-    // قابلیت‌های جدید
     private boolean focusMode = false;
     private boolean autoSave = true;
-    private boolean showTitleBar = true;
-    private boolean questionFocus = false; // فقط سوال‌ها
-    private String sortMode = "date"; // date, title, size
-    private long lastSaveTime = 0;
-    private View topBarView;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -112,9 +105,6 @@ public class MainActivity extends Activity {
 
         focusMode = prefs.getBoolean("focus", false);
         autoSave = prefs.getBoolean("autosave", true);
-        showTitleBar = prefs.getBoolean("titlebar", true);
-        questionFocus = prefs.getBoolean("qfocus", false);
-        sortMode = prefs.getString("sort", "date");
         locked = prefs.getBoolean("lock", false);
 
         build();
@@ -129,15 +119,25 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); receive(i); }
+
     @Override protected void onPause() {
         if (autoSave) save();
         super.onPause();
     }
 
     @Override public void onBackPressed() {
-        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
-        if (overlay != null && overlay.getVisibility() == View.VISIBLE) { overlay.setVisibility(View.GONE); return; }
-        if (focusMode) { toggleFocus(); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+            closeFind();
+            return;
+        }
+        if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
+            overlay.setVisibility(View.GONE);
+            return;
+        }
+        if (focusMode) {
+            toggleFocus();
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -165,13 +165,6 @@ public class MainActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setShape(GradientDrawable.OVAL);
         g.setColor(color);
-        return g;
-    }
-
-    GradientDrawable roundPill(int color) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(50));
         return g;
     }
 
@@ -234,7 +227,7 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
-        // Top bar (ذخیره می‌شه تا در فوکوس مود مخفی بشه)
+        // Top bar
         topBarView = buildTopBar();
         page.addView(topBarView, lp(-1, -2, 0, 4));
 
@@ -261,7 +254,6 @@ public class MainActivity extends Activity {
         lineGutter.setBackgroundColor(accentBg);
         lineGutter.setVerticalScrollBarEnabled(false);
         lineGutter.setOnTouchListener((v, e) -> true);
-        lineGutterWrap = lineGutter;
         editRow.addView(lineGutter, new LinearLayout.LayoutParams(dp(46), -1));
 
         body = field("متن را بنویس یا بچسبان…", prefs.getInt("size", 17));
@@ -308,7 +300,11 @@ public class MainActivity extends Activity {
             recordHistory();
             if (autoSave) scheduleSave();
         });
-        watch(title, () -> { recordHistory(); updateStats(); if (autoSave) scheduleSave(); });
+        watch(title, () -> {
+            recordHistory();
+            updateStats();
+            if (autoSave) scheduleSave();
+        });
 
         if (Build.VERSION.SDK_INT >= 23) {
             body.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
@@ -420,7 +416,6 @@ public class MainActivity extends Activity {
         panel.addView(button("+ یادداشت جدید", ACCENT, -1,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 4));
 
-        // کارت حمایت از سازنده (فنجان قهوه)
         panel.addView(coffeeCard(), lp(-1, -2, 0, 4));
 
         panel.addView(button("تنظیمات و پشتیبان", bg, muted,
@@ -434,11 +429,10 @@ public class MainActivity extends Activity {
 
         setContentView(frame);
 
-        // اعمال حالت قفل در شروع
         applyLock();
     }
 
-    View buildTopBar() {
+    LinearLayout buildTopBar() {
         LinearLayout top = box(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.setPadding(dp(4), dp(6), dp(4), dp(6));
@@ -471,18 +465,14 @@ public class MainActivity extends Activity {
         return top;
     }
 
-    // ---------- ذخیره خودکار با تأخیر ----------
-    private Runnable autoSaveRun;
+    // ---------- ذخیره خودکار ----------
     private void scheduleSave() {
         if (autoSaveRun != null) debounceHandler.removeCallbacks(autoSaveRun);
-        autoSaveRun = () -> {
-            save();
-            lastSaveTime = System.currentTimeMillis();
-        };
+        autoSaveRun = this::save;
         debounceHandler.postDelayed(autoSaveRun, 1000);
     }
 
-    // ---------- کارت حمایت از سازنده ----------
+    // ---------- کارت حمایت ----------
     View coffeeCard() {
         LinearLayout card = box(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -606,7 +596,7 @@ public class MainActivity extends Activity {
         jump(m[0]);
     }
 
-    // ---------- قفل و حالت خواندن تمیز ----------
+    // ---------- Lock ----------
     void toggleLock() {
         int pos = topOffset();
         locked = !locked;
@@ -621,11 +611,9 @@ public class MainActivity extends Activity {
             save();
             hideKeyboard();
             body.clearFocus();
-            // فقط سوال‌ها با استایل خوانا
             String text = body.getText().toString();
             SpannableString ss = formatQuestions(text);
             paper.setText(ss, TextView.BufferType.SPANNABLE);
-            // مخفی کردن شماره خط و نوارهای اضافه
             if (lineGutter != null) lineGutter.setVisibility(View.GONE);
             body.setVisibility(View.GONE);
             reader.setVisibility(View.VISIBLE);
@@ -633,11 +621,9 @@ public class MainActivity extends Activity {
             title.setEnabled(false);
             undoButton.setVisibility(View.GONE);
             redoButton.setVisibility(View.GONE);
-            // مخفی کردن نوارهای اضافه در حالت قفل (فقط متن سوال‌ها بمونه)
             statsBar.setVisibility(View.GONE);
             bottomBar.setVisibility(View.GONE);
             findBar.setVisibility(View.GONE);
-            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
         } else {
             body.setVisibility(View.VISIBLE);
             if (lineGutter != null) lineGutter.setVisibility(View.VISIBLE);
@@ -648,34 +634,39 @@ public class MainActivity extends Activity {
             redoButton.setVisibility(View.VISIBLE);
             statsBar.setVisibility(View.VISIBLE);
             bottomBar.setVisibility(View.VISIBLE);
-            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
         }
         String base = "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8 11 L 8 7 L 10 4 L 14 4 L 16 7";
         lockButton.setImageBitmap(icon(locked ? base + " L 16 11" : base,
                 locked ? ACCENT : ink));
     }
 
-    // استایل‌دهی سوال‌ها: سوال‌ها با رنگ و اموجی، پاسخ‌ها با استایل متفاوت
     SpannableString formatQuestions(String text) {
         SpannableString ss = new SpannableString(text);
         String[] lines = text.split("\n");
         int pos = 0;
         for (String line : lines) {
             int start = pos;
-            int end = pos + line.length();
-            if (line.trim().startsWith("سوال:") || line.trim().startsWith("سؤال:")) {
-                ss.setSpan(new StyleSpan(Typeface.BOLD), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ss.setSpan(new ForegroundColorSpan(qColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                ss.setSpan(new RelativeSizeSpan(1.15f), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            } else if (line.trim().startsWith("جواب:") || line.trim().startsWith("پاسخ:")) {
-                ss.setSpan(new ForegroundColorSpan(aColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            int end = Math.min(pos + line.length(), text.length());
+            if (start < end) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("سوال:") || trimmed.startsWith("سؤال:")) {
+                    ss.setSpan(new StyleSpan(Typeface.BOLD), start, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    ss.setSpan(new ForegroundColorSpan(qColor), start, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    ss.setSpan(new RelativeSizeSpan(1.15f), start, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                } else if (trimmed.startsWith("جواب:") || trimmed.startsWith("پاسخ:")) {
+                    ss.setSpan(new ForegroundColorSpan(aColor), start, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
             }
             pos = end + 1;
         }
         return ss;
     }
 
-    // ---------- حالت فوکوس (فقط متن سوال‌ها) ----------
+    // ---------- Focus mode ----------
     void toggleFocus() {
         focusMode = !focusMode;
         prefs.edit().putBoolean("focus", focusMode).apply();
@@ -731,9 +722,9 @@ public class MainActivity extends Activity {
             if (at >= 0) start = Math.max(0, map[at] - 30);
             mark(head, w, -1);
         }
+        int endIdx = Math.min(n.body.length(), start + 90);
         SpannableString snippet = new SpannableString(
-                n.body.substring(start,
-                        Math.min(n.body.length(), start + 90)).replace('\n', ' '));
+                endIdx > start ? n.body.substring(start, endIdx).replace('\n', ' ') : "");
         if (!w[0].isEmpty()) mark(snippet, w, -1);
 
         TextView a = text("", 16, ink), b = text("", 13, muted);
@@ -755,7 +746,7 @@ public class MainActivity extends Activity {
         panel.animate().translationX(0).setDuration(180);
     }
 
-    // ---------- Search (normalize) ----------
+    // ---------- Normalize ----------
     static String norm(CharSequence s, int[] map) {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < s.length(); i++) {
