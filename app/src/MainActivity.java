@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,7 +25,6 @@ public class MainActivity extends Activity {
     static final String TRASH = ".trash", MAIN = "عمومی";
     static final int ACCENT = 0xFFC96442, IMPORT = 1, BACKUP = 2, RESTORE = 3;
     static final int CAFE_GREEN = 0xFF2ECC71;
-    // آدرس صفحه دونیت (حمایت از سازنده)
     static final String DONATE_URL = "https://coffeete.ir/Ayhan";
 
     static class Note {
@@ -60,7 +60,6 @@ public class MainActivity extends Activity {
     int findIndex = 0;
     final List<int[]> findMatches = new ArrayList<>();
 
-    // Debounce برای جستجو (۱.۵ ثانیه)
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
     private Runnable searchDebounce;
     private Runnable findDebounce;
@@ -73,9 +72,6 @@ public class MainActivity extends Activity {
         prefs = getSharedPreferences("p", 0);
         boolean dark = prefs.getBoolean("dark",
                 (getResources().getConfiguration().uiMode & 0x30) == 0x20);
-        setTheme(dark ? android.R.style.Theme_DeviceDefault_NoActionBar
-                : android.R.style.Theme_DeviceDefault_Light_NoActionBar);
-        super.onCreate(state);
 
         bg = dark ? 0xFF1F1E1D : 0xFFFAF9F5;
         surface = dark ? 0xFF30302E : 0xFFEFEDE5;
@@ -84,10 +80,14 @@ public class MainActivity extends Activity {
         muted = dark ? 0xFFA6A39A : 0xFF73726C;
         accentBg = dark ? 0xFF2A2927 : 0xFFF5F2EA;
 
-        getWindow().setStatusBarColor(bg);
-        getWindow().setNavigationBarColor(bg);
-        getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : 0x2010);
-        getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        super.onCreate(state);
+
+        try { getWindow().setStatusBarColor(bg); } catch (Exception ignored) {}
+        try { getWindow().setNavigationBarColor(bg); } catch (Exception ignored) {}
+        try {
+            getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : 0x2010);
+            getWindow().getDecorView().setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        } catch (Exception ignored) {}
 
         root = new File(getFilesDir(), "notes");
         if (!root.exists()) dir("نمونه سوال");
@@ -109,8 +109,8 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { save(); super.onPause(); }
 
     @Override public void onBackPressed() {
-        if (findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
-        if (overlay.getVisibility() == View.VISIBLE) { overlay.setVisibility(View.GONE); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
+        if (overlay != null && overlay.getVisibility() == View.VISIBLE) { overlay.setVisibility(View.GONE); return; }
         super.onBackPressed();
     }
 
@@ -215,7 +215,6 @@ public class MainActivity extends Activity {
         top.addView(iconButton("M 12 5 L 12 19 M 5 12 L 19 12",
                 () -> { save(); open(newFile(target())); }));
 
-        // Undo / Redo با آیکون‌های اصلاح‌شده (بدون حرف A)
         undoButton = iconButton(
                 "M 9 5 L 4 10 L 9 15 M 4 10 L 15 10 L 19 12 L 20 15 L 18 19 L 14 20",
                 this::undo);
@@ -302,13 +301,15 @@ public class MainActivity extends Activity {
         });
         watch(title, () -> { recordHistory(); updateStats(); });
 
-        body.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
-            if (!gutterSyncing && lineGutter != null) {
-                gutterSyncing = true;
-                lineGutter.scrollTo(0, sy);
-                gutterSyncing = false;
-            }
-        });
+        if (Build.VERSION.SDK_INT >= 23) {
+            body.setOnScrollChangeListener((v, sx, sy, osx, osy) -> {
+                if (!gutterSyncing && lineGutter != null) {
+                    gutterSyncing = true;
+                    lineGutter.scrollTo(0, sy);
+                    gutterSyncing = false;
+                }
+            });
+        }
 
         // Bottom bar
         bottomBar = box(LinearLayout.HORIZONTAL);
@@ -377,7 +378,6 @@ public class MainActivity extends Activity {
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
         panel.addView(search, lp(-1, -2, 0, 4));
 
-        // جستجوی تأخیری ۱.۵ ثانیه‌ای
         watch(search, () -> {
             query = search.getText().toString();
             if (searchDebounce != null) debounceHandler.removeCallbacks(searchDebounce);
@@ -411,7 +411,7 @@ public class MainActivity extends Activity {
         panel.addView(button("+ یادداشت جدید", ACCENT, -1,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 4));
 
-        // دکمه فنجان قهوه / حمایت از سازنده در دراور
+        // کارت حمایت از سازنده (فنجان قهوه)
         panel.addView(coffeeCard(), lp(-1, -2, 0, 4));
 
         panel.addView(button("تنظیمات و پشتیبان", bg, muted,
@@ -426,7 +426,7 @@ public class MainActivity extends Activity {
         setContentView(frame);
     }
 
-    // ---------- کارت حمایت از سازنده با آیکون فنجان قهوه سبز ----------
+    // ---------- کارت حمایت از سازنده ----------
     View coffeeCard() {
         LinearLayout card = box(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
@@ -434,19 +434,15 @@ public class MainActivity extends Activity {
         card.setBackground(roundStroke(surface, surface));
         card.setOnClickListener(v -> openDonatePage());
 
-        // دایره‌ی سبز با آیکون فنجان قهوه
         FrameLayout iconCircle = new FrameLayout(this);
         iconCircle.setBackground(circle(0xFF1F2A24));
         ImageView coffeeIcon = new ImageView(this);
         coffeeIcon.setImageBitmap(icon(
-                "M 6 8 L 16 8 L 16 15 Q 16 18 13 18 L 9 18 Q 6 18 6 15 Z " +
-                "M 16 10 L 18 10 Q 20 10 20 12 Q 20 14 18 14 L 16 14 " +
-                "M 5 20 L 17 20",
+                "M 6 8 L 16 8 L 16 15 L 6 15 Z M 16 10 L 18 10 L 18 14 L 16 14 M 5 19 L 17 19",
                 CAFE_GREEN));
         iconCircle.addView(coffeeIcon, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         card.addView(iconCircle, new LinearLayout.LayoutParams(dp(48), dp(48)));
 
-        // متن‌ها
         LinearLayout texts = box(LinearLayout.VERTICAL);
         texts.setPadding(dp(10), 0, dp(6), 0);
         TextView t1 = text("حمایت از سازنده", 15, ink);
@@ -456,7 +452,6 @@ public class MainActivity extends Activity {
         texts.addView(t2);
         card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
 
-        // فلش کوچک سمت چپ
         ImageView arrow = new ImageView(this);
         arrow.setImageBitmap(icon("M 14 8 L 8 12 L 14 16", muted));
         card.addView(arrow, new LinearLayout.LayoutParams(dp(24), dp(24)));
@@ -464,7 +459,6 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    // باز کردن لینک دونیت در مرورگر
     void openDonatePage() {
         try {
             Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL));
@@ -491,7 +485,6 @@ public class MainActivity extends Activity {
         bar.addView(button("↓", bg, ink, () -> moveFind(1)), lp(-2, -2, 0, 2));
         bar.addView(button("×", bg, muted, this::closeFind), lp(-2, -2, 0, 2));
 
-        // جستجوی تأخیری ۱.۵ ثانیه‌ای
         watch(findInput, () -> {
             if (findDebounce != null) debounceHandler.removeCallbacks(findDebounce);
             findDebounce = this::performFind;
@@ -638,35 +631,43 @@ public class MainActivity extends Activity {
         if (redoButton != null) redoButton.setAlpha(redoStack.isEmpty() ? 0.3f : 1f);
     }
 
-    // ---------- Icon ----------
+    // ---------- Icon (امن‌شده) ----------
     Bitmap icon(String d, int color) {
         Bitmap b = Bitmap.createBitmap(dp(24), dp(24), Bitmap.Config.ARGB_8888);
-        Canvas c = new Canvas(b);
-        c.scale(dp(24) / 24f, dp(24) / 24f);
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.7f);
-        p.setStrokeCap(Paint.Cap.ROUND);
-        p.setStrokeJoin(Paint.Join.ROUND);
-        p.setColor(color);
-        Path path = new Path();
-        String[] t = d.split(" ");
-        for (int i = 0; i < t.length; ) {
-            String k = t[i++];
-            if (k.equals("Z")) { path.close(); continue; }
-            float x = Float.parseFloat(t[i++]), y = Float.parseFloat(t[i++]);
-            if (k.equals("M")) path.moveTo(x, y);
-            else if (k.equals("L")) path.lineTo(x, y);
-            else if (k.equals("Q")) {
-                float cx = Float.parseFloat(t[i++]);
-                float cy = Float.parseFloat(t[i++]);
-                float ex = Float.parseFloat(t[i++]);
-                float ey = Float.parseFloat(t[i++]);
-                path.quadTo(cx, cy, ex, ey);
+        try {
+            Canvas c = new Canvas(b);
+            c.scale(dp(24) / 24f, dp(24) / 24f);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(1.7f);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            p.setColor(color);
+            Path path = new Path();
+            String[] t = d.trim().split("\\s+");
+            int i = 0;
+            while (i < t.length) {
+                String k = t[i++];
+                if (k.equals("Z")) { path.close(); continue; }
+                try {
+                    if (k.equals("M")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        path.moveTo(x, y);
+                    } else if (k.equals("L")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        path.lineTo(x, y);
+                    } else if (k.equals("O")) {
+                        float x = Float.parseFloat(t[i++]);
+                        float y = Float.parseFloat(t[i++]);
+                        float r = Float.parseFloat(t[i++]);
+                        path.addCircle(x, y, r, Path.Direction.CW);
+                    }
+                } catch (Exception ignored) {}
             }
-            else path.addCircle(x, y, Float.parseFloat(t[i++]), Path.Direction.CW);
-        }
-        c.drawPath(path, p);
+            c.drawPath(path, p);
+        } catch (Exception ignored) {}
         return b;
     }
 
@@ -692,7 +693,8 @@ public class MainActivity extends Activity {
 
     // ---------- Lock / Zoom ----------
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
-        if (overlay.getVisibility() != View.VISIBLE) pinch.onTouchEvent(e);
+        if (overlay != null && overlay.getVisibility() != View.VISIBLE && pinch != null)
+            pinch.onTouchEvent(e);
         return super.dispatchTouchEvent(e);
     }
 
@@ -1104,7 +1106,7 @@ public class MainActivity extends Activity {
                 "ویژگی‌ها:\n" +
                 "• شماره خط\n" +
                 "• Undo / Redo\n" +
-                "• جستجوی پیشرفته با تأخیر هوشمند\n" +
+                "• جستجوی پیشرفته\n" +
                 "• حالت قفل\n" +
                 "• پشتیبان‌گیری ZIP\n" +
                 "• تم تیره / روشن\n" +
@@ -1116,7 +1118,7 @@ public class MainActivity extends Activity {
 
     // ---------- Import / Backup ----------
     void receive(Intent in) {
-        if (!Intent.ACTION_SEND.equals(in.getAction())) return;
+        if (in == null || !Intent.ACTION_SEND.equals(in.getAction())) return;
         CharSequence s = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
         Uri u = in.getParcelableExtra(Intent.EXTRA_STREAM);
         try {
