@@ -15,7 +15,6 @@ import android.text.style.BackgroundColorSpan;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.style.StyleSpan;
-import android.text.style.UnderlineSpan;
 import android.view.*;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.*;
@@ -48,7 +47,7 @@ public class MainActivity extends Activity {
     File root, editing;
     String folder, query = "", lastFind = "", sortMode = "date";
     int bg, surface, cardBg, accentBg, borderCol, ink, muted, dim, qColor, aColor;
-    int accentLight, accentDark, warnColor, successColor, linkColor;
+    int accentLight, warnColor, successColor, linkColor;
 
     EditText title, body, lineGutter;
     TextView count, header, paper, wordCount, readTime, modeBadge;
@@ -56,7 +55,7 @@ public class MainActivity extends Activity {
     ImageView lockButton, undoButton, redoButton, pinButton;
     View pasteItem, findBar;
     LinearLayout bottomBar, statsBar, topBarView, filterBar;
-    boolean locked, focusMode, autoSave, showLineNumbers, showStats, typewriterSound;
+    boolean locked, focusMode, autoSave, showLineNumbers, showStats;
     float zoomScale = 1;
     ScaleGestureDetector pinch;
     FrameLayout overlay;
@@ -78,7 +77,6 @@ public class MainActivity extends Activity {
     private Runnable searchDebounce, findDebounce, autoSaveRun;
     private boolean gutterSyncing = false;
     private long lastEditTime = 0;
-    private String openFolderName = MAIN;
     private int fontSize = 17;
 
     // ==================== Lifecycle ====================
@@ -129,7 +127,6 @@ public class MainActivity extends Activity {
             qColor = 0xFFFF6B6B;
             aColor = 0xFFFFD93D;
             accentLight = 0x33C96442;
-            accentDark = 0xFF8B4A2E;
             warnColor = 0xFFF59E0B;
             successColor = 0xFF10B981;
             linkColor = 0xFF60A5FA;
@@ -145,7 +142,6 @@ public class MainActivity extends Activity {
             qColor = 0xFFD63333;
             aColor = 0xFFB8860B;
             accentLight = 0x33C96442;
-            accentDark = 0xFFA04F35;
             warnColor = 0xFFD97706;
             successColor = 0xFF059669;
             linkColor = 0xFF2563EB;
@@ -169,12 +165,18 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+            closeFind();
+            return;
+        }
         if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
             overlay.setVisibility(View.GONE);
             return;
         }
-        if (focusMode) { toggleFocus(); return; }
+        if (focusMode) {
+            toggleFocus();
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -288,20 +290,16 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
-        // ---- Top bar ----
         topBarView = buildTopBar();
         page.addView(topBarView, lp(-1, -2, 0, 2));
 
-        // ---- Filter bar ----
         filterBar = buildFilterBar();
         page.addView(filterBar, lp(-1, -2, 0, 0));
 
-        // ---- Find bar ----
         findBar = buildFindBar();
         findBar.setVisibility(View.GONE);
         page.addView(findBar, lp(-1, -2, 0, 0));
 
-        // ---- Editor card ----
         FrameLayout card = new FrameLayout(this);
         card.setBackground(roundStroke(cardBg, borderCol));
 
@@ -331,7 +329,6 @@ public class MainActivity extends Activity {
 
         card.addView(editRow, new FrameLayout.LayoutParams(-1, -1));
 
-        // Reader
         paper = text("", fontSize, ink);
         paper.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
         paper.setLineSpacing(0, 1.7f);
@@ -346,7 +343,6 @@ public class MainActivity extends Activity {
 
         page.addView(card, lp(-1, 0, 1, 8));
 
-        // ---- Stats bar ----
         statsBar = box(LinearLayout.HORIZONTAL);
         statsBar.setGravity(Gravity.CENTER);
         statsBar.setPadding(dp(8), dp(2), dp(8), dp(2));
@@ -382,7 +378,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        // ---- Bottom bar ----
         bottomBar = box(LinearLayout.HORIZONTAL);
         bottomBar.setBackground(roundStroke(surface, borderCol));
         bottomBar.setPadding(dp(4), dp(4), dp(4), dp(4));
@@ -430,7 +425,6 @@ public class MainActivity extends Activity {
                     }
                 });
 
-        // ---- Drawer ----
         overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0xB3000000);
         overlay.setVisibility(View.GONE);
@@ -441,12 +435,11 @@ public class MainActivity extends Activity {
         panel.setClickable(true);
         panel.setPadding(dp(14), dp(18), dp(14), dp(10));
 
-        // Header with icon
         LinearLayout headerRow = box(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
         headerRow.setPadding(dp(4), 0, dp(4), dp(10));
 
-        TextView hIcon = text("📓", 24, accentColor());
+        TextView hIcon = text("📓", 24, ACCENT);
         headerRow.addView(hIcon);
 
         header = text("", 20, ink);
@@ -455,7 +448,6 @@ public class MainActivity extends Activity {
 
         panel.addView(headerRow);
 
-        // Search box
         searchInput = field("جستجو در همه یادداشت‌ها", 15);
         searchInput.setSingleLine();
         searchInput.setBackground(roundStroke(surface, borderCol));
@@ -469,7 +461,6 @@ public class MainActivity extends Activity {
             debounceHandler.postDelayed(searchDebounce, SEARCH_DELAY);
         });
 
-        // Chips
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         chips = box(LinearLayout.HORIZONTAL);
         scroll.addView(chips);
@@ -477,7 +468,6 @@ public class MainActivity extends Activity {
 
         panel.addView(divider());
 
-        // Note list
         adapter = new ArrayAdapter<Note>(this, 0, shown) {
             @Override public View getView(int i, View v, ViewGroup parent) {
                 return row(shown.get(i));
@@ -496,7 +486,6 @@ public class MainActivity extends Activity {
         });
         panel.addView(list, lp(-1, 0, 1, 0));
 
-        // Actions
         panel.addView(button("+ یادداشت جدید", ACCENT, -1,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 4));
 
@@ -516,8 +505,6 @@ public class MainActivity extends Activity {
         updateFilterBar();
         updateStats();
     }
-
-    int accentColor() { return ACCENT; }
 
     LinearLayout buildTopBar() {
         LinearLayout top = box(LinearLayout.HORIZONTAL);
@@ -564,7 +551,7 @@ public class MainActivity extends Activity {
         modeBadge = text("✏️ ویرایش", 11, muted);
         bar.addView(modeBadge, lp(0, -2, 1, 0));
 
-        TextView sortBtn = text("⇅ مرتب‌سازی", 11, accentColor());
+        TextView sortBtn = text("⇅ مرتب‌سازی", 11, ACCENT);
         sortBtn.setOnClickListener(v -> showSortMenu());
         bar.addView(sortBtn);
 
@@ -722,10 +709,8 @@ public class MainActivity extends Activity {
     void updatePinIcon() {
         if (pinButton != null && editing != null) {
             boolean pinned = editing.getName().startsWith("!");
-            pinButton.setImageBitmap(icon(
-                    pinned ? "M 12 4 L 12 14 M 8 8 L 12 4 L 16 8 M 6 18 L 18 18"
-                            : "M 12 4 L 12 14 M 8 8 L 12 4 L 16 8 M 6 18 L 18 18",
-                    pinned ? accentColor() : ink));
+            pinButton.setImageBitmap(icon("M 12 4 L 12 14 M 8 8 L 12 4 L 16 8 M 6 18 L 18 18",
+                    pinned ? ACCENT : ink));
         }
     }
 
@@ -843,7 +828,7 @@ public class MainActivity extends Activity {
             findBar.setVisibility(View.GONE);
             if (modeBadge != null) {
                 modeBadge.setText("🔒 حالت خواندن");
-                modeBadge.setTextColor(accentColor());
+                modeBadge.setTextColor(ACCENT);
             }
         } else {
             body.setVisibility(View.VISIBLE);
@@ -862,7 +847,7 @@ public class MainActivity extends Activity {
         }
         String base = "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8 11 L 8 7 L 10 4 L 14 4 L 16 7";
         lockButton.setImageBitmap(icon(locked ? base + " L 16 11" : base,
-                locked ? accentColor() : ink));
+                locked ? ACCENT : ink));
     }
 
     SpannableString formatQuestions(String text) {
@@ -898,6 +883,7 @@ public class MainActivity extends Activity {
         focusMode = !focusMode;
         prefs.edit().putBoolean("focus", focusMode).apply();
         applyFocus();
+        updateFilterBar();
         toast(focusMode ? "🎯 حالت فوکوس فعال" : "حالت فوکوس غیرفعال");
     }
 
@@ -1024,7 +1010,7 @@ public class MainActivity extends Activity {
     View row(Note n) {
         LinearLayout r = box(LinearLayout.VERTICAL);
         r.setPadding(dp(12), dp(12), dp(12), dp(12));
-        if (n.file.equals(editing)) r.setBackground(roundStroke(surface, accentColor()));
+        if (n.file.equals(editing)) r.setBackground(roundStroke(surface, ACCENT));
 
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
         boolean pinned = n.file.getName().startsWith("!");
@@ -1050,7 +1036,6 @@ public class MainActivity extends Activity {
         r.addView(a);
         r.addView(b);
 
-        // Meta row: date + size
         LinearLayout meta = box(LinearLayout.HORIZONTAL);
         meta.setPadding(0, dp(4), 0, 0);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US);
@@ -1296,7 +1281,7 @@ public class MainActivity extends Activity {
 
     void chip(String label, String value) {
         boolean on = Objects.equals(folder, value);
-        TextView c = button(label, on ? accentColor() : surface, on ? -1 : ink,
+        TextView c = button(label, on ? ACCENT : surface, on ? -1 : ink,
                 () -> { folder = value; refresh(); });
         chips.addView(c, lp(-2, -2, 0, 3));
         if (value != null && !value.equals(TRASH) && !value.equals(MAIN))
@@ -1406,10 +1391,10 @@ public class MainActivity extends Activity {
         if (modeBadge == null) return;
         if (locked) {
             modeBadge.setText("🔒 حالت خواندن");
-            modeBadge.setTextColor(accentColor());
+            modeBadge.setTextColor(ACCENT);
         } else if (focusMode) {
             modeBadge.setText("🎯 حالت فوکوس");
-            modeBadge.setTextColor(accentColor());
+            modeBadge.setTextColor(ACCENT);
         } else {
             modeBadge.setText("✏️ ویرایش");
             modeBadge.setTextColor(muted);
