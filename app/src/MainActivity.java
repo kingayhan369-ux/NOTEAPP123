@@ -27,8 +27,10 @@ import java.util.zip.*;
 public class MainActivity extends Activity {
 
     // ==================== Constants ====================
-    static final String TRASH = ".trash", MAIN = "عمومی", ARCHIVE = ".archive";
-    static final int ACCENT = 0xFFC96442, IMPORT = 1, BACKUP = 2, RESTORE = 3;
+    static final String TRASH = ".trash", MAIN = "عمومی";
+    static final int ACCENT = 0xFFD4AF37;          // طلایی حرفه‌ای
+    static final int ACCENT_SOFT = 0x33D4AF37;
+    static final int IMPORT = 1, BACKUP = 2, RESTORE = 3;
     static final int CAFE_GREEN = 0xFF2ECC71;
     static final String DONATE_URL = "https://www.coffeete.ir/Ayhan?type=Donate";
     static final long AUTO_SAVE_DELAY = 1200;
@@ -46,8 +48,8 @@ public class MainActivity extends Activity {
     // ==================== State ====================
     File root, editing;
     String folder, query = "", lastFind = "", sortMode = "date";
-    int bg, surface, cardBg, accentBg, borderCol, ink, muted, dim, qColor, aColor;
-    int accentLight, warnColor, successColor, linkColor;
+    int bg, surface, cardBg, accentBg, borderCol, ink, muted, dim;
+    int qColor, aColor, accentLight, warnColor, successColor, linkColor;
 
     EditText title, body, lineGutter;
     TextView count, header, paper, wordCount, readTime, modeBadge;
@@ -71,12 +73,12 @@ public class MainActivity extends Activity {
 
     EditText findInput, searchInput;
     int findIndex = 0;
+    int findAt = -1;                 // ✅ رفع خطای کامپایل
     final List<int[]> findMatches = new ArrayList<>();
 
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
     private Runnable searchDebounce, findDebounce, autoSaveRun;
     private boolean gutterSyncing = false;
-    private long lastEditTime = 0;
     private int fontSize = 17;
 
     // ==================== Lifecycle ====================
@@ -93,7 +95,6 @@ public class MainActivity extends Activity {
         if (!root.exists()) dir("نمونه سوال");
         dir(MAIN);
         dir(TRASH);
-        dir(ARCHIVE);
 
         fontSize = prefs.getInt("size", 17);
         focusMode = prefs.getBoolean("focus", false);
@@ -116,32 +117,32 @@ public class MainActivity extends Activity {
 
     void initColors(boolean dark) {
         if (dark) {
-            bg = 0xFF0F1117;
-            surface = 0xFF1A1E27;
-            cardBg = 0xFF151922;
-            accentBg = 0xFF0A0D12;
-            borderCol = 0xFF252B38;
-            ink = 0xFFEFF2F8;
-            muted = 0xFF8B95A8;
+            bg = 0xFF0A0C10;
+            surface = 0xFF161A22;
+            cardBg = 0xFF11151C;
+            accentBg = 0xFF0D1016;
+            borderCol = 0xFF222834;
+            ink = 0xFFF5F7FB;
+            muted = 0xFF8A94A6;
             dim = 0xFF5A6478;
             qColor = 0xFFFF6B6B;
             aColor = 0xFFFFD93D;
-            accentLight = 0x33C96442;
+            accentLight = 0x33D4AF37;
             warnColor = 0xFFF59E0B;
             successColor = 0xFF10B981;
             linkColor = 0xFF60A5FA;
         } else {
-            bg = 0xFFF8F7F2;
-            surface = 0xFFEDEAE0;
+            bg = 0xFFF5F3ED;
+            surface = 0xFFEAE6DA;
             cardBg = 0xFFFFFFFF;
-            accentBg = 0xFFF4F1E8;
-            borderCol = 0xFFDDD8C8;
-            ink = 0xFF1F1E1D;
-            muted = 0xFF75736C;
+            accentBg = 0xFFF0ECE0;
+            borderCol = 0xFFD8D2C2;
+            ink = 0xFF1A1A1A;
+            muted = 0xFF6B6B6B;
             dim = 0xFF9A9890;
             qColor = 0xFFD63333;
             aColor = 0xFFB8860B;
-            accentLight = 0x33C96442;
+            accentLight = 0x33D4AF37;
             warnColor = 0xFFD97706;
             successColor = 0xFF059669;
             linkColor = 0xFF2563EB;
@@ -165,46 +166,37 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
-            closeFind();
-            return;
-        }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
         if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
             overlay.setVisibility(View.GONE);
             return;
         }
-        if (focusMode) {
-            toggleFocus();
-            return;
-        }
+        if (focusMode) { toggleFocus(); return; }
         super.onBackPressed();
     }
 
     // ==================== UI Helpers ====================
-    int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
-    }
+    int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    GradientDrawable round(int color) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(14));
-        return g;
-    }
-
-    GradientDrawable roundStroke(int color, int stroke) {
-        GradientDrawable g = new GradientDrawable();
-        g.setColor(color);
-        g.setCornerRadius(dp(14));
-        g.setStroke(dp(1), stroke);
-        return g;
-    }
-
-    GradientDrawable roundRect(int color, int radius) {
+    GradientDrawable round(int color, int radius) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
         g.setCornerRadius(dp(radius));
         return g;
+    }
+
+    GradientDrawable round(int color) { return round(color, 16); }
+
+    GradientDrawable roundStroke(int color, int stroke, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(radius));
+        g.setStroke(dp(1), stroke);
+        return g;
+    }
+
+    GradientDrawable roundStroke(int color, int stroke) {
+        return roundStroke(color, stroke, 16);
     }
 
     GradientDrawable circle(int color) {
@@ -216,8 +208,7 @@ public class MainActivity extends Activity {
 
     GradientDrawable gradient(int from, int to, int radius) {
         GradientDrawable g = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                new int[]{from, to});
+                GradientDrawable.Orientation.TL_BR, new int[]{from, to});
         g.setCornerRadius(dp(radius));
         return g;
     }
@@ -236,7 +227,7 @@ public class MainActivity extends Activity {
         t.setMinWidth(dp(44));
         t.setMinHeight(dp(44));
         t.setPadding(dp(10), dp(6), dp(10), dp(6));
-        t.setBackground(round(fill));
+        t.setBackground(round(fill, 14));
         t.setOnClickListener(v -> action.run());
         return t;
     }
@@ -248,7 +239,7 @@ public class MainActivity extends Activity {
         e.setTextColor(ink);
         e.setHintTextColor(dim);
         e.setBackground(null);
-        e.setHighlightColor(0x66C96442);
+        e.setHighlightColor(accentLight);
         e.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
         return e;
     }
@@ -277,7 +268,7 @@ public class MainActivity extends Activity {
         View v = new View(this);
         v.setBackgroundColor(borderCol);
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, dp(1));
-        p.setMargins(dp(12), dp(6), dp(12), dp(6));
+        p.setMargins(dp(12), dp(8), dp(12), dp(8));
         v.setLayoutParams(p);
         return v;
     }
@@ -290,18 +281,22 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
+        // ---- Top bar ----
         topBarView = buildTopBar();
-        page.addView(topBarView, lp(-1, -2, 0, 2));
+        page.addView(topBarView, lp(-1, -2, 0, 0));
 
+        // ---- Filter bar ----
         filterBar = buildFilterBar();
         page.addView(filterBar, lp(-1, -2, 0, 0));
 
+        // ---- Find bar ----
         findBar = buildFindBar();
         findBar.setVisibility(View.GONE);
-        page.addView(findBar, lp(-1, -2, 0, 0));
+        page.addView(findBar, lp(-1, -2, 0, 4));
 
+        // ---- Editor card ----
         FrameLayout card = new FrameLayout(this);
-        card.setBackground(roundStroke(cardBg, borderCol));
+        card.setBackground(roundStroke(cardBg, borderCol, 20));
 
         LinearLayout editRow = box(LinearLayout.HORIZONTAL);
 
@@ -310,7 +305,7 @@ public class MainActivity extends Activity {
         lineGutter.setFocusable(false);
         lineGutter.setFocusableInTouchMode(false);
         lineGutter.setGravity(Gravity.TOP | Gravity.END);
-        lineGutter.setPadding(dp(10), dp(14), dp(8), dp(14));
+        lineGutter.setPadding(dp(10), dp(16), dp(8), dp(16));
         lineGutter.setTextColor(dim);
         lineGutter.setTypeface(Typeface.MONOSPACE);
         lineGutter.setLineSpacing(0, 1.55f);
@@ -322,7 +317,7 @@ public class MainActivity extends Activity {
         body = field("متن را بنویس یا بچسبان…", fontSize);
         body.setGravity(Gravity.TOP | Gravity.START);
         body.setLineSpacing(0, 1.55f);
-        body.setPadding(dp(14), dp(14), dp(18), dp(14));
+        body.setPadding(dp(16), dp(16), dp(20), dp(16));
         body.setTypeface(Typeface.MONOSPACE);
         body.setHighlightColor(accentLight);
         editRow.addView(body, new LinearLayout.LayoutParams(0, -1, 1));
@@ -332,7 +327,7 @@ public class MainActivity extends Activity {
         paper = text("", fontSize, ink);
         paper.setTextDirection(View.TEXT_DIRECTION_FIRST_STRONG_RTL);
         paper.setLineSpacing(0, 1.7f);
-        paper.setPadding(dp(22), dp(18), dp(22), dp(18));
+        paper.setPadding(dp(24), dp(20), dp(24), dp(20));
         paper.setTextIsSelectable(true);
         paper.setTypeface(Typeface.DEFAULT);
         reader = new ScrollView(this);
@@ -343,16 +338,17 @@ public class MainActivity extends Activity {
 
         page.addView(card, lp(-1, 0, 1, 8));
 
+        // ---- Stats bar ----
         statsBar = box(LinearLayout.HORIZONTAL);
         statsBar.setGravity(Gravity.CENTER);
-        statsBar.setPadding(dp(8), dp(2), dp(8), dp(2));
+        statsBar.setPadding(dp(8), dp(4), dp(8), dp(4));
         count = text("", 11, muted);
         wordCount = text("", 11, muted);
         readTime = text("", 11, muted);
         statsBar.addView(count);
-        statsBar.addView(text(" · ", 11, dim));
+        statsBar.addView(text("  ·  ", 11, dim));
         statsBar.addView(wordCount);
-        statsBar.addView(text(" · ", 11, dim));
+        statsBar.addView(text("  ·  ", 11, dim));
         statsBar.addView(readTime);
         page.addView(statsBar);
 
@@ -378,9 +374,10 @@ public class MainActivity extends Activity {
             });
         }
 
+        // ---- Bottom bar ----
         bottomBar = box(LinearLayout.HORIZONTAL);
-        bottomBar.setBackground(roundStroke(surface, borderCol));
-        bottomBar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bottomBar.setBackground(roundStroke(surface, borderCol, 18));
+        bottomBar.setPadding(dp(6), dp(6), dp(6), dp(6));
 
         bottomBar.addView(item("M 9 9 L 19 9 L 19 20 L 9 20 Z M 15 9 L 15 4 L 5 4 L 5 15 L 9 15",
                 "کپی", () -> {
@@ -425,34 +422,35 @@ public class MainActivity extends Activity {
                     }
                 });
 
+        // ---- Drawer ----
         overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xB3000000);
+        overlay.setBackgroundColor(0xCC000000);
         overlay.setVisibility(View.GONE);
         overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
 
         panel = box(LinearLayout.VERTICAL);
         panel.setBackgroundColor(bg);
         panel.setClickable(true);
-        panel.setPadding(dp(14), dp(18), dp(14), dp(10));
+        panel.setPadding(dp(16), dp(24), dp(16), dp(12));
 
         LinearLayout headerRow = box(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(dp(4), 0, dp(4), dp(10));
+        headerRow.setPadding(dp(4), 0, dp(4), dp(12));
 
-        TextView hIcon = text("📓", 24, ACCENT);
+        TextView hIcon = text("📓", 26, ACCENT);
         headerRow.addView(hIcon);
 
         header = text("", 20, ink);
         header.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        headerRow.addView(header, lp(0, -2, 1, 0));
+        headerRow.addView(header, lp(0, -2, 1, 8));
 
         panel.addView(headerRow);
 
         searchInput = field("جستجو در همه یادداشت‌ها", 15);
         searchInput.setSingleLine();
-        searchInput.setBackground(roundStroke(surface, borderCol));
-        searchInput.setPadding(dp(14), dp(10), dp(14), dp(10));
-        panel.addView(searchInput, lp(-1, -2, 0, 4));
+        searchInput.setBackground(roundStroke(surface, borderCol, 14));
+        searchInput.setPadding(dp(16), dp(12), dp(16), dp(12));
+        panel.addView(searchInput, lp(-1, -2, 0, 6));
 
         watch(searchInput, () -> {
             query = searchInput.getText().toString();
@@ -476,6 +474,7 @@ public class MainActivity extends Activity {
         ListView list = new ListView(this);
         list.setAdapter(adapter);
         list.setDivider(null);
+        list.setPadding(0, dp(4), 0, dp(4));
         list.setOnItemClickListener((p, v, i, id) -> {
             open(shown.get(i).file);
             if (!query.trim().isEmpty()) {
@@ -486,16 +485,16 @@ public class MainActivity extends Activity {
         });
         panel.addView(list, lp(-1, 0, 1, 0));
 
-        panel.addView(button("+ یادداشت جدید", ACCENT, -1,
-                () -> open(newFile(target()))), lp(-1, -2, 0, 4));
+        panel.addView(button("＋  یادداشت جدید", ACCENT, 0xFF000000,
+                () -> open(newFile(target()))), lp(-1, -2, 0, 6));
 
-        panel.addView(coffeeCard(), lp(-1, -2, 0, 4));
+        panel.addView(coffeeCard(), lp(-1, -2, 0, 6));
 
-        panel.addView(button("⚙️ تنظیمات و پشتیبان", surface, ink,
+        panel.addView(button("⚙️  تنظیمات و پشتیبان", surface, ink,
                 this::settings), lp(-1, -2, 0, 0));
 
-        int width = Math.min(dp(360),
-                getResources().getDisplayMetrics().widthPixels * 88 / 100);
+        int width = Math.min(dp(380),
+                getResources().getDisplayMetrics().widthPixels * 90 / 100);
         overlay.addView(panel, new FrameLayout.LayoutParams(width, -1, Gravity.START));
 
         frame.addView(overlay);
@@ -509,7 +508,7 @@ public class MainActivity extends Activity {
     LinearLayout buildTopBar() {
         LinearLayout top = box(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setPadding(dp(4), dp(8), dp(4), dp(8));
+        top.setPadding(dp(6), dp(10), dp(6), dp(10));
 
         top.addView(iconButton("M 4 7 L 20 7 M 4 12 L 20 12 M 4 17 L 14 17", this::showDrawer));
 
@@ -546,7 +545,7 @@ public class MainActivity extends Activity {
     LinearLayout buildFilterBar() {
         LinearLayout bar = box(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(0), dp(12), dp(6));
+        bar.setPadding(dp(14), dp(0), dp(14), dp(8));
 
         modeBadge = text("✏️ ویرایش", 11, muted);
         bar.addView(modeBadge, lp(0, -2, 1, 0));
@@ -560,8 +559,8 @@ public class MainActivity extends Activity {
 
     View buildFindBar() {
         LinearLayout bar = box(LinearLayout.HORIZONTAL);
-        bar.setBackground(roundStroke(surface, borderCol));
-        bar.setPadding(dp(6), dp(4), dp(6), dp(4));
+        bar.setBackground(roundStroke(surface, borderCol, 14));
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6));
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
         findInput = field("جستجو در این یادداشت", 14);
@@ -584,8 +583,8 @@ public class MainActivity extends Activity {
     View coffeeCard() {
         LinearLayout card = box(LinearLayout.HORIZONTAL);
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(12));
-        card.setBackground(roundStroke(surface, borderCol));
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setBackground(roundStroke(surface, borderCol, 16));
         card.setOnClickListener(v -> openDonatePage());
 
         FrameLayout iconCircle = new FrameLayout(this);
@@ -598,7 +597,7 @@ public class MainActivity extends Activity {
         card.addView(iconCircle, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         LinearLayout texts = box(LinearLayout.VERTICAL);
-        texts.setPadding(dp(12), 0, dp(6), 0);
+        texts.setPadding(dp(14), 0, dp(8), 0);
         TextView t1 = text("حمایت از سازنده", 14, ink);
         t1.setTypeface(Typeface.DEFAULT_BOLD);
         TextView t2 = text("یک فنجان قهوه ☕", 11, muted);
@@ -624,10 +623,7 @@ public class MainActivity extends Activity {
     // ==================== AutoSave ====================
     private void scheduleSave() {
         if (autoSaveRun != null) debounceHandler.removeCallbacks(autoSaveRun);
-        autoSaveRun = () -> {
-            save();
-            lastEditTime = System.currentTimeMillis();
-        };
+        autoSaveRun = this::save;
         debounceHandler.postDelayed(autoSaveRun, AUTO_SAVE_DELAY);
     }
 
@@ -766,7 +762,7 @@ public class MainActivity extends Activity {
             int startOrig = map[idx];
             int endOrig = map[Math.min(idx + normTerm.length() - 1, full.length() - 1)] + 1;
             if (endOrig > full.length()) endOrig = full.length();
-            t.setSpan(new BackgroundColorSpan(0x66C96442), startOrig, endOrig,
+            t.setSpan(new BackgroundColorSpan(0x66D4AF37), startOrig, endOrig,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             findMatches.add(new int[]{startOrig, endOrig});
             idx += normTerm.length();
@@ -783,7 +779,7 @@ public class MainActivity extends Activity {
         Spannable t = locked ? (Spannable) paper.getText() : body.getText();
         for (Object o : t.getSpans(0, t.length(), BackgroundColorSpan.class))
             t.removeSpan(o);
-        t.setSpan(new BackgroundColorSpan(0x99C96442), m[0], m[1],
+        t.setSpan(new BackgroundColorSpan(0x99D4AF37), m[0], m[1],
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         jump(m[0]);
     }
@@ -878,7 +874,7 @@ public class MainActivity extends Activity {
         return ss;
     }
 
-    // ==================== Focus Mode ====================
+    // ==================== Focus ====================
     void toggleFocus() {
         focusMode = !focusMode;
         prefs.edit().putBoolean("focus", focusMode).apply();
@@ -1009,8 +1005,8 @@ public class MainActivity extends Activity {
     // ==================== List rows ====================
     View row(Note n) {
         LinearLayout r = box(LinearLayout.VERTICAL);
-        r.setPadding(dp(12), dp(12), dp(12), dp(12));
-        if (n.file.equals(editing)) r.setBackground(roundStroke(surface, ACCENT));
+        r.setPadding(dp(14), dp(14), dp(14), dp(14));
+        r.setBackground(roundStroke(surface, n.file.equals(editing) ? ACCENT : borderCol, 14));
 
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
         boolean pinned = n.file.getName().startsWith("!");
@@ -1037,11 +1033,11 @@ public class MainActivity extends Activity {
         r.addView(b);
 
         LinearLayout meta = box(LinearLayout.HORIZONTAL);
-        meta.setPadding(0, dp(4), 0, 0);
+        meta.setPadding(0, dp(6), 0, 0);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US);
         TextView dateTv = text(sdf.format(new Date(n.file.lastModified())), 10, dim);
         meta.addView(dateTv);
-        TextView sizeTv = text(" · " + (n.body.length() / 1000.0 > 0.1 ?
+        TextView sizeTv = text("  ·  " + (n.body.length() / 1000.0 > 0.1 ?
                 String.format(Locale.US, "%.1fKB", n.body.length() / 1000.0) :
                 n.body.length() + "B"), 10, dim);
         meta.addView(sizeTv);
@@ -1088,7 +1084,7 @@ public class MainActivity extends Activity {
             if (w.isEmpty()) continue;
             for (int i = n.indexOf(w); i >= 0; i = n.indexOf(w, i + w.length())) {
                 int p = map[i];
-                s.setSpan(new BackgroundColorSpan(0x66C96442), p,
+                s.setSpan(new BackgroundColorSpan(0x66D4AF37), p,
                         map[i + w.length() - 1] + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 if (first < 0 || p < first) first = p;
                 if (p > after && (next < 0 || p < next)) next = p;
@@ -1281,7 +1277,7 @@ public class MainActivity extends Activity {
 
     void chip(String label, String value) {
         boolean on = Objects.equals(folder, value);
-        TextView c = button(label, on ? ACCENT : surface, on ? -1 : ink,
+        TextView c = button(label, on ? ACCENT : surface, on ? 0xFF000000 : ink,
                 () -> { folder = value; refresh(); });
         chips.addView(c, lp(-2, -2, 0, 3));
         if (value != null && !value.equals(TRASH) && !value.equals(MAIN))
@@ -1421,7 +1417,7 @@ public class MainActivity extends Activity {
             if (i == 4) menu(new String[]{"کوچک", "متوسط", "بزرگ", "خیلی بزرگ"},
                     s -> zoom(12 + s * 4 - prefs.getInt("size", 17)));
             if (i == 5) {
-                prefs.edit().putBoolean("dark", bg != 0xFF0F1117).apply();
+                prefs.edit().putBoolean("dark", bg != 0xFF0A0C10).apply();
                 recreate();
             }
             if (i == 6) openDonatePage();
