@@ -27,13 +27,16 @@ import java.util.zip.*;
 public class MainActivity extends Activity {
 
     // ==================== Constants ====================
-    static final String TRASH = ".trash", MAIN = "عمومی";
+    static final String TRASH = ".trash", MAIN = "عمومی", LOCK_SUFFIX = ".lock";
     static final int ACCENT = 0xFFD4AF37;
-    static final int ACCENT_SOFT = 0x33D4AF37;
     static final int IMPORT = 1, BACKUP = 2, RESTORE = 3;
     static final long AUTO_SAVE_DELAY = 1200;
-    static final long SEARCH_DELAY = 1500;
+    static final long SEARCH_DELAY = 350;
+    static final long STATS_DELAY = 200;
     static final int MAX_UNDO = 80;
+
+    static final int LOCK_MODE_NORMAL = 0;
+    static final int LOCK_MODE_FULLSCREEN = 1;
 
     // ==================== Note Model ====================
     static class Note {
@@ -48,6 +51,7 @@ public class MainActivity extends Activity {
     String folder, query = "", lastFind = "", sortMode = "date";
     int bg, surface, cardBg, accentBg, borderCol, ink, muted, dim;
     int qColor, aColor, accentLight, warnColor, successColor, linkColor;
+    int titleTextColor, dialogBg, dialogText, dialogAccent;
 
     EditText title, body, lineGutter;
     TextView count, header, paper, wordCount, readTime, modeBadge;
@@ -56,6 +60,7 @@ public class MainActivity extends Activity {
     View pasteItem, findBar;
     LinearLayout bottomBar, statsBar, topBarView, filterBar;
     boolean locked, focusMode, autoSave, showLineNumbers, showStats;
+    int lockMode = LOCK_MODE_NORMAL;
     float zoomScale = 1;
     ScaleGestureDetector pinch;
     FrameLayout overlay;
@@ -68,26 +73,27 @@ public class MainActivity extends Activity {
     final List<String> undoStack = new ArrayList<>();
     final List<String> redoStack = new ArrayList<>();
     boolean recording = true;
+    private String lastUndoSnapshot = "";
 
     EditText findInput, searchInput;
     int findIndex = 0;
-    int findAt = -1;
     final List<int[]> findMatches = new ArrayList<>();
 
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
-    private Runnable searchDebounce, findDebounce, autoSaveRun;
+    private Runnable searchDebounce, findDebounce, autoSaveRun, statsDebounce;
     private boolean gutterSyncing = false;
     private int fontSize = 17;
+    private boolean darkMode = true;
 
     // ==================== Lifecycle ====================
     @Override
     protected void onCreate(Bundle state) {
         prefs = getSharedPreferences("daftar_prefs", 0);
-        boolean dark = prefs.getBoolean("dark",
+        darkMode = prefs.getBoolean("dark",
                 (getResources().getConfiguration().uiMode & 0x30) == 0x20);
-        initColors(dark);
+        initColors(darkMode);
         super.onCreate(state);
-        setupSystemBars(dark);
+        setupSystemBars(darkMode);
 
         root = new File(getFilesDir(), "notes");
         if (!root.exists()) dir("نمونه سوال");
@@ -97,10 +103,11 @@ public class MainActivity extends Activity {
         fontSize = prefs.getInt("size", 17);
         focusMode = prefs.getBoolean("focus", false);
         autoSave = prefs.getBoolean("autosave", true);
-        locked = prefs.getBoolean("lock", false);
         showLineNumbers = prefs.getBoolean("linenumbers", true);
         showStats = prefs.getBoolean("stats", true);
         sortMode = prefs.getString("sort", "date");
+        lockMode = prefs.getInt("lockmode", LOCK_MODE_NORMAL);
+        locked = false; // قفل per-note است، در open() تعیین می‌شود
 
         build();
 
@@ -129,6 +136,10 @@ public class MainActivity extends Activity {
             warnColor = 0xFFF59E0B;
             successColor = 0xFF10B981;
             linkColor = 0xFF60A5FA;
+            titleTextColor = 0xFFF5F7FB;
+            dialogBg = 0xFF151922;
+            dialogText = 0xFFF5F7FB;
+            dialogAccent = 0xFFD4AF37;
         } else {
             bg = 0xFFF5F3ED;
             surface = 0xFFEAE6DA;
@@ -144,6 +155,10 @@ public class MainActivity extends Activity {
             warnColor = 0xFFD97706;
             successColor = 0xFF059669;
             linkColor = 0xFF2563EB;
+            titleTextColor = 0xFF1A1A1A;
+            dialogBg = 0xFFFFFFFF;
+            dialogText = 0xFF1A1A1A;
+            dialogAccent = 0xFFB8860B;
         }
     }
 
@@ -163,13 +178,26 @@ public class MainActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onDestroy() {
+        if (debounceHandler != null) {
+            debounceHandler.removeCallbacksAndMessages(null);
+        }
+        super.onDestroy();
+    }
+
     @Override public void onBackPressed() {
-        if (findBar != null && findBar.getVisibility() == View.VISIBLE) { closeFind(); return; }
+        if (findBar != null && findBar.getVisibility() == View.VISIBLE) {
+            closeFind();
+            return;
+        }
         if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
             overlay.setVisibility(View.GONE);
             return;
         }
-        if (focusMode) { toggleFocus(); return; }
+        if (focusMode) {
+            toggleFocus();
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -332,15 +360,20 @@ public class MainActivity extends Activity {
         page.addView(statsBar);
 
         watch(body, () -> {
-            updateGutter();
-            updateStats();
+            scheduleStats();
             recordHistory();
             if (autoSave) scheduleSave();
         });
         watch(title, () -> {
             recordHistory();
-            updateStats();
+            scheduleStats();
             if (autoSave) scheduleSave();
+        });
+
+        // ✅ وصل کردن pinch به body
+        body.setOnTouchListener((v, event) -> {
+            if (pinch != null) pinch.onTouchEvent(event);
+            return false;
         });
 
         if (Build.VERSION.SDK_INT >= 23) {
@@ -401,7 +434,7 @@ public class MainActivity extends Activity {
                 });
 
         overlay = new FrameLayout(this);
-        overlay.setBackgroundColor(0xCC000000);
+        overlay.setBackgroundColor(darkMode ? 0xCC000000 : 0x99000000);
         overlay.setVisibility(View.GONE);
         overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
 
@@ -490,6 +523,8 @@ public class MainActivity extends Activity {
         title = field("نام یادداشت", 17);
         title.setSingleLine();
         title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(titleTextColor);
+        title.setHintTextColor(dim);
         top.addView(title, lp(0, -2, 1, 0));
 
         pinButton = iconButton("M 12 4 L 12 14 M 8 8 L 12 4 L 16 8 M 6 18 L 18 18",
@@ -555,7 +590,16 @@ public class MainActivity extends Activity {
         return bar;
     }
 
-    // ==================== AutoSave ====================
+    // ==================== Debounced stats + save ====================
+    private void scheduleStats() {
+        if (statsDebounce != null) debounceHandler.removeCallbacks(statsDebounce);
+        statsDebounce = () -> {
+            updateGutter();
+            updateStats();
+        };
+        debounceHandler.postDelayed(statsDebounce, STATS_DELAY);
+    }
+
     private void scheduleSave() {
         if (autoSaveRun != null) debounceHandler.removeCallbacks(autoSaveRun);
         autoSaveRun = this::save;
@@ -579,7 +623,7 @@ public class MainActivity extends Activity {
             int i = 0;
             while (i < t.length) {
                 String k = t[i++];
-                if (k.equals("Z")) { path.close(); continue; }
+                if (k.equals("Z") || k.equals("z")) { path.close(); continue; }
                 try {
                     if (k.equals("M")) {
                         float x = Float.parseFloat(t[i++]);
@@ -622,18 +666,46 @@ public class MainActivity extends Activity {
         return l;
     }
 
-    // ==================== Pin ====================
+    // ==================== قفل per-note ====================
+    File lockFileFor(File f) {
+        return new File(f.getParentFile(), f.getName() + LOCK_SUFFIX);
+    }
+
+    boolean isLockedFile(File f) {
+        return f != null && lockFileFor(f).exists();
+    }
+
+    void setLockedFile(File f, boolean lock) {
+        if (f == null) return;
+        File lf = lockFileFor(f);
+        if (lock) {
+            try { lf.createNewFile(); } catch (IOException ignored) {}
+        } else {
+            lf.delete();
+        }
+    }
+
     void togglePin() {
         if (editing == null || !editing.exists()) { toast("یادداشت خالی"); return; }
+        save(); // ✅ قبل از rename، ذخیره کن
         String n = editing.getName();
         File to = new File(editing.getParentFile(),
                 n.startsWith("!") ? n.substring(1) : "!" + n);
+        // قفل هم منتقل شود
+        File oldLock = lockFileFor(editing);
+        boolean hadLock = oldLock.exists();
         if (editing.renameTo(to)) {
+            if (hadLock) {
+                oldLock.renameTo(lockFileFor(to));
+            }
+            cache.remove(editing.getPath());
             editing = to;
-            prefs.edit().putString("last", editing.getPath()).apply();
+            prefs.edit().putString("last", editing.getPath()).commit();
             boolean nowPinned = editing.getName().startsWith("!");
             toast(nowPinned ? "📌 سنجاق شد" : "سنجاق برداشته شد");
             updatePinIcon();
+        } else {
+            toast("خطا در تغییر نام");
         }
     }
 
@@ -654,9 +726,8 @@ public class MainActivity extends Activity {
                 case 2: sortMode = "size"; break;
                 case 3: sortMode = "pinned"; break;
             }
-            prefs.edit().putString("sort", sortMode).apply();
+            prefs.edit().putString("sort", sortMode).commit();
             refresh();
-            showDrawer();
             toast("مرتب‌سازی: " + new String[]{"جدیدترین", "عنوان", "اندازه", "سنجاق"}[i]);
         });
     }
@@ -691,15 +762,19 @@ public class MainActivity extends Activity {
         int[] map = new int[full.length()];
         String normFull = norm(full, map);
         String normTerm = norm(term, null);
+        if (normTerm.isEmpty()) return;
 
         int idx = 0;
         while ((idx = normFull.indexOf(normTerm, idx)) >= 0) {
             int startOrig = map[idx];
-            int endOrig = map[Math.min(idx + normTerm.length() - 1, full.length() - 1)] + 1;
-            if (endOrig > full.length()) endOrig = full.length();
-            t.setSpan(new BackgroundColorSpan(0x66D4AF37), startOrig, endOrig,
-                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            findMatches.add(new int[]{startOrig, endOrig});
+            int endIdx = Math.min(idx + normTerm.length() - 1, full.length() - 1);
+            if (endIdx < 0 || endIdx >= map.length) break;
+            int endOrig = Math.min(map[endIdx] + 1, full.length());
+            if (endOrig > startOrig) {
+                t.setSpan(new BackgroundColorSpan(0x66D4AF37), startOrig, endOrig,
+                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                findMatches.add(new int[]{startOrig, endOrig});
+            }
             idx += normTerm.length();
         }
         findIndex = 0;
@@ -721,22 +796,55 @@ public class MainActivity extends Activity {
 
     // ==================== Zoom ====================
     void zoom(int step) {
-        int size = Math.max(12, Math.min(42, prefs.getInt("size", 17) + step));
-        prefs.edit().putInt("size", size).apply();
-        body.setTextSize(size);
-        paper.setTextSize(size);
-        lineGutter.setTextSize(size);
+        fontSize = Math.max(12, Math.min(42, fontSize + step));
+        prefs.edit().putInt("size", fontSize).commit();
+        body.setTextSize(fontSize);
+        paper.setTextSize(fontSize);
+        lineGutter.setTextSize(fontSize);
         updateGutter();
     }
 
-    // ==================== Lock ====================
+    // ==================== Lock per-note ====================
     void toggleLock() {
-        int pos = topOffset();
-        locked = !locked;
-        prefs.edit().putBoolean("lock", locked).apply();
-        applyLock();
-        jump(pos);
-        toast(locked ? "🔒 قفل شد: فقط خواندن" : "🔓 قفل باز شد: ویرایش");
+        if (editing == null) return;
+        if (!locked) {
+            showLockModeDialog();
+        } else {
+            setLockedFile(editing, false);
+            locked = false;
+            applyLock();
+            toast("🔓 قفل باز شد: ویرایش");
+        }
+    }
+
+    void showLockModeDialog() {
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setTitle("🔒 حالت قفل");
+        b.setMessage("چطور قفل بشه؟");
+        b.setPositiveButton("📖 حالت عادی", (d, i) -> {
+            lockMode = LOCK_MODE_NORMAL;
+            prefs.edit().putInt("lockmode", LOCK_MODE_NORMAL).commit();
+            setLockedFile(editing, true);
+            locked = true;
+            applyLock();
+            toast("🔒 قفل شد: حالت خواندن");
+        });
+        b.setNeutralButton("🎯 تمام صفحه", (d, i) -> {
+            lockMode = LOCK_MODE_FULLSCREEN;
+            prefs.edit().putInt("lockmode", LOCK_MODE_FULLSCREEN).commit();
+            setLockedFile(editing, true);
+            locked = true;
+            applyLock();
+            toast("🎯 تمام صفحه فعال شد");
+        });
+        b.setNegativeButton("لغو", null);
+        AlertDialog d = b.create();
+        d.setOnShowListener(dialog -> {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(dialogAccent);
+            d.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(dialogAccent);
+            d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(muted);
+        });
+        d.show();
     }
 
     void applyLock() {
@@ -754,14 +862,36 @@ public class MainActivity extends Activity {
             title.setEnabled(false);
             undoButton.setVisibility(View.GONE);
             redoButton.setVisibility(View.GONE);
-            statsBar.setVisibility(View.GONE);
-            bottomBar.setVisibility(View.GONE);
-            findBar.setVisibility(View.GONE);
-            if (modeBadge != null) {
-                modeBadge.setText("🔒 حالت خواندن");
-                modeBadge.setTextColor(ACCENT);
+
+            if (lockMode == LOCK_MODE_FULLSCREEN) {
+                if (topBarView != null) topBarView.setVisibility(View.GONE);
+                if (filterBar != null) filterBar.setVisibility(View.GONE);
+                statsBar.setVisibility(View.GONE);
+                bottomBar.setVisibility(View.GONE);
+                findBar.setVisibility(View.GONE);
+                reader.setBackgroundColor(bg);
+                reader.setPadding(dp(8), dp(8), dp(8), dp(8));
+                paper.setPadding(dp(28), dp(28), dp(28), dp(28));
+                paper.setLineSpacing(0, 1.9f);
+                paper.setTextColor(ink);
+                if (modeBadge != null) {
+                    modeBadge.setText("🎯 تمام صفحه");
+                    modeBadge.setTextColor(ACCENT);
+                }
+            } else {
+                statsBar.setVisibility(View.GONE);
+                bottomBar.setVisibility(View.GONE);
+                findBar.setVisibility(View.GONE);
+                if (modeBadge != null) {
+                    modeBadge.setText("🔒 حالت خواندن");
+                    modeBadge.setTextColor(ACCENT);
+                }
+                reader.setPadding(0, 0, 0, 0);
+                paper.setPadding(dp(24), dp(20), dp(24), dp(20));
+                paper.setLineSpacing(0, 1.7f);
             }
         } else {
+            // بازگشت به حالت ویرایش
             body.setVisibility(View.VISIBLE);
             if (lineGutter != null) lineGutter.setVisibility(showLineNumbers ? View.VISIBLE : View.GONE);
             reader.setVisibility(View.GONE);
@@ -771,6 +901,8 @@ public class MainActivity extends Activity {
             redoButton.setVisibility(View.VISIBLE);
             statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
             bottomBar.setVisibility(View.VISIBLE);
+            if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
+            if (filterBar != null) filterBar.setVisibility(View.VISIBLE);
             if (modeBadge != null) {
                 modeBadge.setText("✏️ ویرایش");
                 modeBadge.setTextColor(muted);
@@ -812,7 +944,7 @@ public class MainActivity extends Activity {
     // ==================== Focus ====================
     void toggleFocus() {
         focusMode = !focusMode;
-        prefs.edit().putBoolean("focus", focusMode).apply();
+        prefs.edit().putBoolean("focus", focusMode).commit();
         applyFocus();
         updateFilterBar();
         toast(focusMode ? "🎯 حالت فوکوس فعال" : "حالت فوکوس غیرفعال");
@@ -825,12 +957,13 @@ public class MainActivity extends Activity {
             statsBar.setVisibility(View.GONE);
             bottomBar.setVisibility(View.GONE);
             if (lineGutter != null) lineGutter.setVisibility(View.GONE);
-        } else {
+        } else if (!locked) {
+            // ✅ اگر قفل نیست، برگردون
             if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
             if (filterBar != null) filterBar.setVisibility(View.VISIBLE);
             statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
             bottomBar.setVisibility(View.VISIBLE);
-            if (lineGutter != null && !locked && showLineNumbers)
+            if (lineGutter != null && showLineNumbers)
                 lineGutter.setVisibility(View.VISIBLE);
         }
     }
@@ -857,7 +990,9 @@ public class MainActivity extends Activity {
     void recordHistory() {
         if (!recording) return;
         String cur = body.getText().toString();
-        if (!undoStack.isEmpty() && undoStack.get(undoStack.size() - 1).equals(cur)) return;
+        if (cur.equals(lastUndoSnapshot)) return;
+        lastUndoSnapshot = cur;
+        if (undoStack.size() > 0 && undoStack.get(undoStack.size() - 1).equals(cur)) return;
         undoStack.add(cur);
         if (undoStack.size() > MAX_UNDO) undoStack.remove(0);
         redoStack.clear();
@@ -869,7 +1004,9 @@ public class MainActivity extends Activity {
         String cur = undoStack.remove(undoStack.size() - 1);
         redoStack.add(cur);
         recording = false;
-        body.setText(undoStack.get(undoStack.size() - 1));
+        String prev = undoStack.get(undoStack.size() - 1);
+        lastUndoSnapshot = prev;
+        body.setText(prev);
         body.setSelection(body.length());
         recording = true;
         updateUndoButtons();
@@ -880,6 +1017,7 @@ public class MainActivity extends Activity {
         String next = redoStack.remove(redoStack.size() - 1);
         undoStack.add(next);
         recording = false;
+        lastUndoSnapshot = next;
         body.setText(next);
         body.setSelection(body.length());
         recording = true;
@@ -934,7 +1072,7 @@ public class MainActivity extends Activity {
         count.setText(chars + " حرف");
         wordCount.setText(words + " کلمه · " + lines + " خط");
         readTime.setText("~" + minutes + " دقیقه");
-        if (statsBar != null) statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
+        if (statsBar != null) statsBar.setVisibility(showStats && !locked ? View.VISIBLE : View.GONE);
     }
 
     // ==================== List rows ====================
@@ -945,18 +1083,21 @@ public class MainActivity extends Activity {
 
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
         boolean pinned = n.file.getName().startsWith("!");
-        SpannableString head = new SpannableString((pinned ? "📌 " : "") + name);
+        boolean noteLocked = isLockedFile(n.file);
+        String prefix = (pinned ? "📌 " : "") + (noteLocked ? "🔒 " : "");
+        SpannableString head = new SpannableString(prefix + name);
         int start = 0;
         String[] w = words();
         if (!w[0].isEmpty()) {
             int[] map = new int[n.body.length()];
             int at = norm(n.body, map).indexOf(w[0]);
-            if (at >= 0) start = Math.max(0, map[at] - 30);
+            if (at >= 0) start = Math.max(0, Math.min(map[at] - 30, Math.max(0, n.body.length() - 1)));
             mark(head, w, -1);
         }
         int endIdx = Math.min(n.body.length(), start + 90);
         SpannableString snippet = new SpannableString(
-                endIdx > start ? n.body.substring(start, endIdx).replace('\n', ' ') : "");
+                endIdx > start && start < n.body.length()
+                        ? n.body.substring(start, endIdx).replace('\n', ' ') : "");
         if (!w[0].isEmpty()) mark(snippet, w, -1);
 
         TextView a = text("", 16, ink), b = text("", 13, muted);
@@ -1003,13 +1144,17 @@ public class MainActivity extends Activity {
             else if (c == 'أ' || c == 'إ' || c == 'آ') c = 'ا';
             else if (c == 'ؤ') c = 'و';
             else if (Character.isDigit(c)) c = (char) ('0' + Character.digit(c, 10));
-            if (map != null) map[out.length()] = i;
+            if (map != null && out.length() < map.length) map[out.length()] = i;
             out.append(Character.toLowerCase(c));
         }
         return out.toString();
     }
 
-    String[] words() { return norm(query, null).trim().split("\\s+"); }
+    String[] words() {
+        String q = norm(query, null).trim();
+        if (q.isEmpty()) return new String[]{""};
+        return q.split("\\s+");
+    }
 
     int mark(Spannable s, String[] words, int after) {
         int[] map = new int[s.length()];
@@ -1017,12 +1162,18 @@ public class MainActivity extends Activity {
         int first = -1, next = -1;
         for (String w : words) {
             if (w.isEmpty()) continue;
-            for (int i = n.indexOf(w); i >= 0; i = n.indexOf(w, i + w.length())) {
-                int p = map[i];
-                s.setSpan(new BackgroundColorSpan(0x66D4AF37), p,
-                        map[i + w.length() - 1] + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                if (first < 0 || p < first) first = p;
-                if (p > after && (next < 0 || p < next)) next = p;
+            int idx = 0;
+            while ((idx = n.indexOf(w, idx)) >= 0) {
+                int p = map[idx];
+                int endPos = Math.min(idx + w.length() - 1, map.length - 1);
+                int end = Math.min(map[Math.max(endPos, 0)] + 1, s.length());
+                if (p >= 0 && p < s.length() && end > p) {
+                    s.setSpan(new BackgroundColorSpan(0x66D4AF37), p, end,
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (first < 0 || p < first) first = p;
+                    if (p > after && (next < 0 || p < next)) next = p;
+                }
+                idx += w.length();
             }
         }
         return next >= 0 ? next : first;
@@ -1127,15 +1278,15 @@ public class MainActivity extends Activity {
         body.setSelection(body.length());
         undoStack.clear();
         redoStack.clear();
+        lastUndoSnapshot = n.body;
         undoStack.add(n.body);
         updateUndoButtons();
         recording = true;
 
-        prefs.edit().putString("last", f.getPath()).apply();
+        prefs.edit().putString("last", f.getPath()).commit();
         overlay.setVisibility(View.GONE);
         body.clearFocus();
-        locked = f.exists() && prefs.getBoolean("lock", false);
-        findAt = -1;
+        locked = isLockedFile(f); // ✅ قفل per-note
         findBar.setVisibility(View.GONE);
         applyLock();
         updateGutter();
@@ -1154,9 +1305,13 @@ public class MainActivity extends Activity {
         write(editing, s);
     }
 
-    void move(File f, String to) {
-        f.renameTo(new File(dir(to), f.getName()));
-        cache.remove(f.getPath());
+    boolean move(File f, String to) {
+        File target = new File(dir(to), f.getName());
+        if (f.renameTo(target)) {
+            cache.remove(f.getPath());
+            return true;
+        }
+        return false;
     }
 
     void refresh() {
@@ -1164,7 +1319,10 @@ public class MainActivity extends Activity {
         List<String> names = folder == null ? folders() : Collections.singletonList(folder);
         for (String name : names) {
             File[] files = dir(name).listFiles();
-            if (files != null) for (File f : files) all.add(read(f));
+            if (files != null) for (File f : files) {
+                if (f.getName().endsWith(LOCK_SUFFIX)) continue;
+                all.add(read(f));
+            }
         }
         sortNotes();
         header.setText("دفتر من (" + all.size() + ")");
@@ -1180,13 +1338,6 @@ public class MainActivity extends Activity {
             all.sort((a, b) -> a.title.compareToIgnoreCase(b.title));
         } else if ("size".equals(sortMode)) {
             all.sort((a, b) -> Integer.compare(b.body.length(), a.body.length()));
-        } else if ("pinned".equals(sortMode)) {
-            all.sort((a, b) -> {
-                boolean x = a.file.getName().startsWith("!");
-                boolean y = b.file.getName().startsWith("!");
-                if (x != y) return x ? -1 : 1;
-                return Long.compare(b.file.lastModified(), a.file.lastModified());
-            });
         } else {
             all.sort((a, b) -> {
                 boolean x = a.file.getName().startsWith("!");
@@ -1200,12 +1351,16 @@ public class MainActivity extends Activity {
     void filter() {
         shown.clear();
         String[] w = words();
+        boolean hasQuery = !w[0].isEmpty();
         for (Note n : all) {
             boolean ok = true;
-            for (String s : w) ok &= n.nt.contains(s) || n.nb.contains(s);
+            for (String s : w) {
+                if (s.isEmpty()) continue;
+                ok &= n.nt.contains(s) || n.nb.contains(s);
+            }
             if (ok) shown.add(n);
         }
-        if (!w[0].isEmpty())
+        if (hasQuery)
             shown.sort((a, b) -> Boolean.compare(b.nt.contains(w[0]), a.nt.contains(w[0])));
         adapter.notifyDataSetChanged();
     }
@@ -1227,7 +1382,13 @@ public class MainActivity extends Activity {
                     });
                     else confirm("پوشه حذف و یادداشت‌هایش به سطل زباله بروند؟", () -> {
                         File[] files = dir(value).listFiles();
-                        if (files != null) for (File f : files) move(f, TRASH);
+                        if (files != null) for (File f : files) {
+                            if (f.getName().endsWith(LOCK_SUFFIX)) {
+                                f.delete();
+                                continue;
+                            }
+                            move(f, TRASH);
+                        }
                         dir(value).delete();
                         folder = null;
                         afterFolderChange();
@@ -1265,11 +1426,14 @@ public class MainActivity extends Activity {
             else if (i == 1) {
                 List<String> f = folders();
                 menu(f.toArray(new String[0]), k -> {
-                    File to = new File(dir(f.get(k)), editing.getName());
-                    move(editing, f.get(k));
-                    editing = to;
-                    prefs.edit().putString("last", to.getPath()).apply();
-                    toast("منتقل شد");
+                    boolean ok = move(editing, f.get(k));
+                    if (ok) {
+                        editing = new File(dir(f.get(k)), editing.getName());
+                        prefs.edit().putString("last", editing.getPath()).commit();
+                        toast("منتقل شد");
+                    } else {
+                        toast("خطا در انتقال");
+                    }
                     updateFilterBar();
                 });
             }
@@ -1288,6 +1452,7 @@ public class MainActivity extends Activity {
             else if (i == 5) showNoteInfo();
             else if (trashed) confirm("برای همیشه حذف شود؟", () -> {
                 editing.delete();
+                lockFileFor(editing).delete();
                 discard();
             });
             else { move(editing, TRASH); discard(); }
@@ -1303,7 +1468,8 @@ public class MainActivity extends Activity {
                 + "✍️ حروف: " + body.length() + "\n\n"
                 + "📝 کلمات: " + countWords(body.getText().toString()) + "\n\n"
                 + "📄 خطوط: " + countLines(body.getText().toString()) + "\n\n"
-                + "⏱️ زمان مطالعه: ~" + Math.max(1, countWords(body.getText().toString()) / 200) + " دقیقه";
+                + "⏱️ زمان مطالعه: ~" + Math.max(1, countWords(body.getText().toString()) / 200) + " دقیقه"
+                + (isLockedFile(editing) ? "\n\n🔒 قفل‌شده" : "");
         new AlertDialog.Builder(this)
                 .setTitle("📄 اطلاعات یادداشت")
                 .setMessage(info)
@@ -1321,7 +1487,7 @@ public class MainActivity extends Activity {
     void updateFilterBar() {
         if (modeBadge == null) return;
         if (locked) {
-            modeBadge.setText("🔒 حالت خواندن");
+            modeBadge.setText(lockMode == LOCK_MODE_FULLSCREEN ? "🎯 تمام صفحه" : "🔒 حالت خواندن");
             modeBadge.setTextColor(ACCENT);
         } else if (focusMode) {
             modeBadge.setText("🎯 حالت فوکوس");
@@ -1350,28 +1516,31 @@ public class MainActivity extends Activity {
             if (i == 2) pick(Intent.ACTION_CREATE_DOCUMENT, "application/zip", BACKUP);
             if (i == 3) pick(Intent.ACTION_OPEN_DOCUMENT, "application/zip", RESTORE);
             if (i == 4) menu(new String[]{"کوچک", "متوسط", "بزرگ", "خیلی بزرگ"},
-                    s -> zoom(12 + s * 4 - prefs.getInt("size", 17)));
+                    s -> {
+                        fontSize = 12 + s * 4;
+                        zoom(0);
+                    });
             if (i == 5) {
-                prefs.edit().putBoolean("dark", bg != 0xFF0A0C10).apply();
+                prefs.edit().putBoolean("dark", !darkMode).commit();
                 recreate();
             }
             if (i == 6) {
                 showLineNumbers = !showLineNumbers;
-                prefs.edit().putBoolean("linenumbers", showLineNumbers).apply();
+                prefs.edit().putBoolean("linenumbers", showLineNumbers).commit();
                 if (lineGutter != null && !locked)
                     lineGutter.setVisibility(showLineNumbers ? View.VISIBLE : View.GONE);
                 toast(showLineNumbers ? "شماره خط روشن" : "شماره خط خاموش");
             }
             if (i == 7) {
                 showStats = !showStats;
-                prefs.edit().putBoolean("stats", showStats).apply();
+                prefs.edit().putBoolean("stats", showStats).commit();
                 if (statsBar != null)
-                    statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
+                    statsBar.setVisibility(showStats && !locked ? View.VISIBLE : View.GONE);
                 toast(showStats ? "آمار روشن" : "آمار خاموش");
             }
             if (i == 8) {
                 autoSave = !autoSave;
-                prefs.edit().putBoolean("autosave", autoSave).apply();
+                prefs.edit().putBoolean("autosave", autoSave).commit();
                 toast(autoSave ? "ذخیره‌ی خودکار روشن" : "ذخیره‌ی خودکار خاموش");
             }
             if (i == 9) showAbout();
@@ -1382,26 +1551,26 @@ public class MainActivity extends Activity {
         AlertDialog.Builder b = new AlertDialog.Builder(this);
         b.setTitle("ℹ️ درباره برنامه");
         b.setMessage("📓 دفتر من\n\n" +
-                "نسخه ۲.۱\n" +
+                "نسخه ۳.۰\n" +
                 "ساخته شده با ❤️\n\n" +
                 "✨ ویژگی‌ها:\n" +
                 "• شماره خط هوشمند\n" +
                 "• Undo / Redo نامحدود\n" +
-                "• جستجوی هوشمند با نرمال‌سازی\n" +
-                "• حالت قفل (فقط خواندن)\n" +
-                "• حالت فوکوس (تمرکز کامل)\n" +
-                "• سنجاق کردن یادداشت\n" +
+                "• جستجوی هوشمند\n" +
+                "• قفل per-note (عادی / تمام‌صفحه)\n" +
+                "• حالت فوکوس\n" +
+                "• سنجاق کردن\n" +
                 "• مرتب‌سازی پیشرفته\n" +
-                "• آمار زنده (حرف/کلمه/خط)\n" +
+                "• آمار زنده\n" +
                 "• ذخیره‌ی خودکار\n" +
                 "• پشتیبان‌گیری ZIP\n" +
                 "• تم تیره / روشن\n" +
-                "• وارد کردن فایل متنی");
+                "• pinch-to-zoom");
         b.setPositiveButton("باشه", null);
         b.show();
     }
 
-    // ==================== Import / Backup ====================
+    // ==================== Import / Backup (با Zip Slip protection) ====================
     void receive(Intent in) {
         if (in == null || !Intent.ACTION_SEND.equals(in.getAction())) return;
         CharSequence s = in.getCharSequenceExtra(Intent.EXTRA_TEXT);
@@ -1422,7 +1591,13 @@ public class MainActivity extends Activity {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[8192];
         int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        int total = 0;
+        int limit = 50 * 1024 * 1024; // 50MB limit
+        while ((n = in.read(buf)) > 0) {
+            total += n;
+            if (total > limit) throw new IOException("فایل خیلی بزرگ است");
+            out.write(buf, 0, n);
+        }
         return out.toByteArray();
     }
 
@@ -1452,10 +1627,13 @@ public class MainActivity extends Activity {
                 if (dirs != null) for (File d : dirs) {
                     File[] fs = d.listFiles();
                     if (fs != null) for (File f : fs) {
+                        if (f.getName().endsWith(LOCK_SUFFIX)) continue;
                         zip.putNextEntry(new ZipEntry(d.getName() + "/" + f.getName()));
                         zip.write(readFile(f).getBytes("UTF-8"));
+                        zip.closeEntry();
                     }
                 }
+                zip.finish();
                 zip.close();
                 toast("✓ پشتیبان ساخته شد");
             } else {
@@ -1463,10 +1641,16 @@ public class MainActivity extends Activity {
                 if (is == null) { toast("خطا در خواندن"); return; }
                 ZipInputStream zip = new ZipInputStream(is);
                 ZipEntry e;
+                String rootCanon = root.getCanonicalPath() + File.separator;
                 while ((e = zip.getNextEntry()) != null) {
-                    String[] p = e.getName().split("/");
-                    if (p.length != 2 || p[0].equals("..") || p[1].equals("..")) continue;
+                    String name = e.getName();
+                    if (name.contains("..")) continue;
+                    String[] p = name.split("/");
+                    if (p.length != 2) continue;
                     File f = new File(dir(p[0]), p[1]);
+                    String fCanon = f.getCanonicalPath();
+                    // ✅ Zip Slip protection
+                    if (!fCanon.startsWith(rootCanon)) continue;
                     if (!f.exists()) {
                         byte[] b = bytes(zip);
                         FileOutputStream fo = new FileOutputStream(f);
@@ -1496,7 +1680,7 @@ public class MainActivity extends Activity {
         write(newFile(target()), name + "\n" + new String(b, "UTF-8"));
     }
 
-    // ==================== Dialogs ====================
+    // ==================== Dialogs (themed) ====================
     ClipboardManager clipboard() {
         return (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
     }
@@ -1504,14 +1688,34 @@ public class MainActivity extends Activity {
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
     void menu(String[] items, Consumer<Integer> action) {
-        new AlertDialog.Builder(this).setItems(items, (d, i) -> action.accept(i)).show();
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setItems(items, (d, i) -> action.accept(i));
+        AlertDialog d = b.create();
+        d.setOnShowListener(dialog -> {
+            ListView lv = d.getListView();
+            if (lv != null) {
+                lv.setBackgroundColor(dialogBg);
+                lv.setDivider(null);
+            }
+        });
+        d.show();
+        // رنگ‌آمیزی متن آیتم‌ها
+        if (d.getListView() != null) {
+            d.getListView().setBackgroundColor(dialogBg);
+        }
     }
 
     void confirm(String message, Runnable yes) {
-        new AlertDialog.Builder(this)
-                .setMessage(message)
-                .setPositiveButton("بله", (d, i) -> yes.run())
-                .setNegativeButton("خیر", null).show();
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setMessage(message);
+        b.setPositiveButton("بله", (d, i) -> yes.run());
+        b.setNegativeButton("خیر", null);
+        AlertDialog d = b.create();
+        d.setOnShowListener(dialog -> {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(dialogAccent);
+            d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(muted);
+        });
+        d.show();
     }
 
     void ask(String hint, String old, Consumer<String> done) {
@@ -1520,8 +1724,17 @@ public class MainActivity extends Activity {
         input.setText(old);
         input.setTextColor(ink);
         input.setHintTextColor(dim);
-        new AlertDialog.Builder(this).setView(input)
-                .setPositiveButton("تأیید", (d, i) -> done.accept(input.getText().toString()))
-                .setNegativeButton("لغو", null).show();
+        input.setBackground(roundStroke(surface, borderCol, 12));
+        input.setPadding(dp(14), dp(12), dp(14), dp(12));
+        AlertDialog.Builder b = new AlertDialog.Builder(this);
+        b.setView(input);
+        b.setPositiveButton("تأیید", (d, i) -> done.accept(input.getText().toString()));
+        b.setNegativeButton("لغو", null);
+        AlertDialog d = b.create();
+        d.setOnShowListener(dialog -> {
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(dialogAccent);
+            d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(muted);
+        });
+        d.show();
     }
 }
