@@ -51,12 +51,14 @@ public class MainActivity extends Activity {
     int qColor, aColor, accentLight, dialogBg, dialogAccent;
 
     EditText title, body, lineGutter;
-    TextView count, header, paper, wordCount, readTime, modeBadge;
+    TextView count, header, headerSub, paper, wordCount, readTime, modeBadge;
     ScrollView reader;
     ImageView lockButton, undoButton, redoButton, pinButton;
     View pasteItem, findBar, topBarView, filterBar;
     LinearLayout bottomBar, statsBar, panel, chips;
+    TextView emptyTrashButton;
     boolean locked, focusMode, autoSave, showLineNumbers, showStats, fullscreenLock;
+    boolean inSettings = false;
     int lockMode = LOCK_MODE_NORMAL;
     float zoomScale = 1;
     ScaleGestureDetector pinch;
@@ -172,7 +174,11 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        // ✅ ترتیب خروج: اول تمام‌صفحه، بعد focus، بعد find، بعد drawer
+        // ✅ ترتیب خروج
+        if (inSettings) {
+            returnToMain();
+            return;
+        }
         if (locked && fullscreenLock) {
             exitFullscreenLock();
             return;
@@ -182,7 +188,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (overlay != null && overlay.getVisibility() == View.VISIBLE) {
-            overlay.setVisibility(View.GONE);
+            hideDrawer();
             return;
         }
         if (focusMode) {
@@ -274,6 +280,9 @@ public class MainActivity extends Activity {
 
     // ==================== Build Main UI ====================
     void build() {
+        // ✅ لغو callbackهای معلق قبلی برای جلوگیری از تداخل
+        if (debounceHandler != null) debounceHandler.removeCallbacksAndMessages(null);
+
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(bg);
         frame.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
@@ -427,25 +436,38 @@ public class MainActivity extends Activity {
         overlay = new FrameLayout(this);
         overlay.setBackgroundColor(darkMode ? 0xCC000000 : 0x99000000);
         overlay.setVisibility(View.GONE);
-        overlay.setOnClickListener(v -> overlay.setVisibility(View.GONE));
+        overlay.setOnClickListener(v -> hideDrawer());
 
         panel = box(LinearLayout.VERTICAL);
         panel.setBackgroundColor(bg);
         panel.setClickable(true);
         panel.setPadding(dp(16), dp(24), dp(16), dp(12));
 
-        LinearLayout headerRow = box(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        headerRow.setPadding(dp(4), 0, dp(4), dp(12));
+        // ✅ کارت هدر «دفتر من»
+        LinearLayout headerCard = box(LinearLayout.HORIZONTAL);
+        headerCard.setGravity(Gravity.CENTER_VERTICAL);
+        headerCard.setBackground(roundStroke(surface, borderCol, 16));
+        headerCard.setPadding(dp(18), dp(16), dp(18), dp(16));
+        headerCard.setElevation(dp(2));
+        headerCard.setLayoutParams(lp(-1, -2, 0, 12));
 
-        TextView hIcon = text("📓", 26, ACCENT);
-        headerRow.addView(hIcon);
+        TextView hIcon = text("📓", 30, ACCENT);
+        headerCard.addView(hIcon);
 
-        header = text("", 20, ink);
-        header.setTypeface(Typeface.SERIF, Typeface.BOLD);
-        headerRow.addView(header, lp(0, -2, 1, 8));
+        LinearLayout headerTexts = box(LinearLayout.VERTICAL);
+        headerTexts.setPadding(dp(10), 0, 0, 0);
 
-        panel.addView(headerRow);
+        header = text("دفتر من", 21, ink);
+        header.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        header.setLetterSpacing(0.03f);
+        headerTexts.addView(header);
+
+        headerSub = text("", 12, muted);
+        headerTexts.addView(headerSub);
+
+        headerCard.addView(headerTexts, lp(0, -2, 1, 0));
+
+        panel.addView(headerCard);
 
         searchInput = field("جستجو در همه یادداشت‌ها", 15);
         searchInput.setSingleLine();
@@ -461,6 +483,7 @@ public class MainActivity extends Activity {
         });
 
         HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
         chips = box(LinearLayout.HORIZONTAL);
         scroll.addView(chips);
         panel.addView(scroll);
@@ -484,7 +507,18 @@ public class MainActivity extends Activity {
                 if (pos >= 0) jump(pos);
             }
         });
+        // ✅ لانگ‌پرس روی یادداشت → منوی سریع
+        list.setOnItemLongClickListener((p, v, i, id) -> {
+            quickNoteMenu(shown.get(i));
+            return true;
+        });
         panel.addView(list, lp(-1, 0, 1, 0));
+
+        // ✅ دکمه خالی کردن سطل زباله (فقط وقتی تو سطل زباله هستی)
+        emptyTrashButton = button("🗑️  خالی کردن سطل زباله", 0xFFFF6B6B, 0xFFFFFFFF,
+                this::emptyTrash);
+        emptyTrashButton.setVisibility(View.GONE);
+        panel.addView(emptyTrashButton, lp(-1, -2, 0, 6));
 
         panel.addView(button("＋  یادداشت جدید", ACCENT, 0xFF000000,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 6));
@@ -795,24 +829,23 @@ public class MainActivity extends Activity {
         if (!locked) {
             showLockModeDialog();
         } else {
-            // خروج از قفل
             locked = false;
             fullscreenLock = false;
             setLockedFile(editing, false);
             applyLock();
-            // نوارهای سیستم برگردن
             restoreSystemBars();
             toast("🔓 قفل باز شد: ویرایش");
         }
     }
 
+    // ✅ خروج از فول‌اسکرین — همچنان قفل می‌مونه
     void exitFullscreenLock() {
         fullscreenLock = false;
-        locked = false;
-        setLockedFile(editing, false);
-        applyLock();
+        lockMode = LOCK_MODE_NORMAL;
+        prefs.edit().putInt("lockmode", LOCK_MODE_NORMAL).commit();
         restoreSystemBars();
-        toast("🔓 از حالت تمام‌صفحه خارج شد");
+        applyLock();
+        toast("🔒 خروج از حالت تمام‌صفحه");
     }
 
     void restoreSystemBars() {
@@ -885,7 +918,6 @@ public class MainActivity extends Activity {
             redoButton.setVisibility(View.GONE);
 
             if (fullscreenLock) {
-                // ✅ تمام‌صفحه: همه چیز مخفی
                 if (topBarView != null) topBarView.setVisibility(View.GONE);
                 if (filterBar != null) filterBar.setVisibility(View.GONE);
                 statsBar.setVisibility(View.GONE);
@@ -901,7 +933,6 @@ public class MainActivity extends Activity {
                     modeBadge.setTextColor(ACCENT);
                 }
             } else {
-                // حالت عادی: نوار بالا + قفل + متن
                 if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
                 if (filterBar != null) filterBar.setVisibility(View.VISIBLE);
                 statsBar.setVisibility(View.GONE);
@@ -917,9 +948,10 @@ public class MainActivity extends Activity {
                 paper.setTextColor(ink);
             }
         } else {
-            // بازگشت به ویرایش
+            // ✅ بازگشت به ویرایش
             body.setVisibility(View.VISIBLE);
-            if (lineGutter != null) lineGutter.setVisibility(showLineNumbers ? View.VISIBLE : View.GONE);
+            if (lineGutter != null)
+                lineGutter.setVisibility(showLineNumbers ? View.VISIBLE : View.GONE);
             reader.setVisibility(View.GONE);
             pasteItem.setVisibility(View.VISIBLE);
             title.setEnabled(true);
@@ -933,6 +965,8 @@ public class MainActivity extends Activity {
                 modeBadge.setText("✏️ ویرایش");
                 modeBadge.setTextColor(muted);
             }
+            // ✅ اعمال فوکوس‌مود بعد از آنلاک
+            applyFocus();
         }
         String base = "M 6 11 L 18 11 L 18 20 L 6 20 Z M 8 11 L 8 7 L 10 4 L 14 4 L 16 7";
         lockButton.setImageBitmap(icon(locked ? base + " L 16 11" : base,
@@ -977,13 +1011,14 @@ public class MainActivity extends Activity {
     }
 
     void applyFocus() {
+        if (locked) return;
         if (focusMode) {
             if (topBarView != null) topBarView.setVisibility(View.GONE);
             if (filterBar != null) filterBar.setVisibility(View.GONE);
             statsBar.setVisibility(View.GONE);
             bottomBar.setVisibility(View.GONE);
             if (lineGutter != null) lineGutter.setVisibility(View.GONE);
-        } else if (!locked) {
+        } else {
             if (topBarView != null) topBarView.setVisibility(View.VISIBLE);
             if (filterBar != null) filterBar.setVisibility(View.VISIBLE);
             statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
@@ -1097,14 +1132,17 @@ public class MainActivity extends Activity {
         count.setText(chars + " حرف");
         wordCount.setText(words + " کلمه · " + lines + " خط");
         readTime.setText("~" + minutes + " دقیقه");
-        if (statsBar != null) statsBar.setVisibility(showStats && !locked ? View.VISIBLE : View.GONE);
+        if (statsBar != null)
+            statsBar.setVisibility(showStats && !locked && !focusMode ? View.VISIBLE : View.GONE);
     }
 
     // ==================== Rows ====================
     View row(Note n) {
         LinearLayout r = box(LinearLayout.VERTICAL);
         r.setPadding(dp(14), dp(14), dp(14), dp(14));
-        r.setBackground(roundStroke(surface, n.file.equals(editing) ? ACCENT : borderCol, 14));
+        boolean isCurrent = n.file.equals(editing);
+        r.setBackground(roundStroke(surface, isCurrent ? ACCENT : borderCol, 14));
+        r.setElevation(isCurrent ? dp(3) : dp(1));
 
         String name = n.title.isEmpty() ? "بدون نام" : n.title;
         boolean pinned = n.file.getName().startsWith("!");
@@ -1116,7 +1154,9 @@ public class MainActivity extends Activity {
         if (!w[0].isEmpty()) {
             int[] map = new int[n.body.length()];
             int at = norm(n.body, map).indexOf(w[0]);
-            if (at >= 0) start = Math.max(0, Math.min(map[at] - 30, Math.max(0, n.body.length() - 1)));
+            if (at >= 0)
+                start = Math.max(0, Math.min(map[at] - 30,
+                        Math.max(0, n.body.length() - 1)));
             mark(head, w, -1);
         }
         int endIdx = Math.min(n.body.length(), start + 90);
@@ -1146,13 +1186,152 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    // ✅ منوی سریع لانگ‌پرس
+    void quickNoteMenu(Note n) {
+        boolean pinned = n.file.getName().startsWith("!");
+        boolean trashed = n.file.getParentFile().getName().equals(TRASH);
+        String[] options;
+        if (trashed) {
+            options = new String[]{"♻️ بازیابی به " + MAIN, "❌ حذف همیشگی", "📋 کپی متن"};
+        } else {
+            options = new String[]{
+                    pinned ? "📌 برداشتن سنجاق" : "📌 سنجاق کردن",
+                    "✏️ تغییر نام",
+                    "📋 کپی متن",
+                    "📁 انتقال به پوشه دیگر",
+                    "🗑️ انتقال به سطل زباله"
+            };
+        }
+        menu(options, i -> {
+            if (trashed) {
+                if (i == 0) {
+                    if (move(n.file, MAIN)) {
+                        if (n.file.equals(editing)) {
+                            editing = new File(dir(MAIN), n.file.getName());
+                            prefs.edit().putString("last", editing.getPath()).commit();
+                        }
+                        refresh();
+                        toast("✓ بازیابی شد");
+                    } else toast("خطا");
+                } else if (i == 1) {
+                    confirm("حذف همیشگی؟", () -> {
+                        n.file.delete();
+                        lockFileFor(n.file).delete();
+                        cache.remove(n.file.getPath());
+                        if (n.file.equals(editing)) {
+                            editing = null;
+                            open(newFile(MAIN));
+                        }
+                        refresh();
+                        toast("حذف شد");
+                    });
+                } else if (i == 2) {
+                    clipboard().setPrimaryClip(ClipData.newPlainText("note", n.body));
+                    toast("✓ کپی شد");
+                }
+            } else {
+                if (i == 0) {
+                    String name = n.file.getName();
+                    File to = new File(n.file.getParentFile(),
+                            name.startsWith("!") ? name.substring(1) : "!" + name);
+                    File oldLock = lockFileFor(n.file);
+                    boolean hadLock = oldLock.exists();
+                    if (n.file.renameTo(to)) {
+                        if (hadLock) oldLock.renameTo(lockFileFor(to));
+                        cache.remove(n.file.getPath());
+                        if (n.file.equals(editing)) {
+                            editing = to;
+                            prefs.edit().putString("last", to.getPath()).commit();
+                            updatePinIcon();
+                        }
+                        toast(pinned ? "📌 برداشته شد" : "📌 سنجاق شد");
+                        refresh();
+                    } else toast("خطا");
+                } else if (i == 1) {
+                    ask("نام جدید", n.title, s -> {
+                        String newTitle = s.trim();
+                        if (newTitle.isEmpty()) return;
+                        write(n.file, newTitle + "\n" + n.body);
+                        cache.remove(n.file.getPath());
+                        if (n.file.equals(editing)) title.setText(newTitle);
+                        refresh();
+                        toast("✓ تغییر نام");
+                    });
+                } else if (i == 2) {
+                    clipboard().setPrimaryClip(ClipData.newPlainText("note", n.body));
+                    toast("✓ کپی شد");
+                } else if (i == 3) {
+                    List<String> f = folders();
+                    menu(f.toArray(new String[0]), k -> {
+                        if (move(n.file, f.get(k))) {
+                            if (n.file.equals(editing)) {
+                                editing = new File(dir(f.get(k)), n.file.getName());
+                                prefs.edit().putString("last", editing.getPath()).commit();
+                            }
+                            refresh();
+                            toast("منتقل شد");
+                        } else toast("خطا");
+                    });
+                } else if (i == 4) {
+                    confirm("به سطل زباله منتقل شود؟", () -> {
+                        if (move(n.file, TRASH)) {
+                            if (n.file.equals(editing)) {
+                                editing = new File(dir(TRASH), n.file.getName());
+                                prefs.edit().putString("last", editing.getPath()).commit();
+                            }
+                            refresh();
+                            toast("✓ به سطل زباله رفت");
+                        } else toast("خطا");
+                    });
+                }
+            }
+        });
+    }
+
+    // ✅ خالی کردن سطل زباله
+    void emptyTrash() {
+        confirm("همه یادداشت‌های سطل زباله برای همیشه حذف شوند؟", () -> {
+            File[] files = dir(TRASH).listFiles();
+            int count = 0;
+            if (files != null) for (File f : files) {
+                if (f.getName().endsWith(LOCK_SUFFIX)) {
+                    f.delete();
+                    continue;
+                }
+                f.delete();
+                lockFileFor(f).delete();
+                cache.remove(f.getPath());
+                count++;
+            }
+            if (editing != null && editing.getParentFile().getName().equals(TRASH)) {
+                editing = null;
+                open(newFile(MAIN));
+            }
+            refresh();
+            toast("✓ " + count + " یادداشت حذف شد");
+        });
+    }
+
     void showDrawer() {
         save();
         hideKeyboard();
         refresh();
         overlay.setVisibility(View.VISIBLE);
         panel.setTranslationX(panel.getLayoutParams().width);
-        panel.animate().translationX(0).setDuration(180);
+        panel.animate().translationX(0).setDuration(200).start();
+    }
+
+    // ✅ بستن با انیمیشن
+    void hideDrawer() {
+        if (overlay == null || panel == null || overlay.getVisibility() != View.VISIBLE) {
+            if (overlay != null) overlay.setVisibility(View.GONE);
+            return;
+        }
+        panel.animate()
+                .translationX(panel.getLayoutParams().width)
+                .setDuration(200)
+                .withEndAction(() -> overlay.setVisibility(View.GONE))
+                .start();
     }
 
     // ==================== Normalize ====================
@@ -1293,7 +1472,10 @@ public class MainActivity extends Activity {
     }
 
     void open(File f) {
-        save();
+        // ✅ فقط اگه داریم فایل رو عوض می‌کنیم save کن
+        if (editing != null && !editing.equals(f)) {
+            save();
+        }
         editing = f;
         Note n = read(f);
         recording = false;
@@ -1333,6 +1515,11 @@ public class MainActivity extends Activity {
 
     boolean move(File f, String to) {
         File target = new File(dir(to), f.getName());
+        // ✅ فایل موجود در مقصد رو حذف کن تا overwrite بشه
+        if (target.exists() && !target.equals(f)) {
+            target.delete();
+            lockFileFor(target).delete();
+        }
         if (f.renameTo(target)) {
             cache.remove(f.getPath());
             return true;
@@ -1351,12 +1538,28 @@ public class MainActivity extends Activity {
             }
         }
         sortNotes();
-        header.setText("دفتر من (" + all.size() + ")");
+        // ✅ هدر با عنوان ثابت + زیرنویس آماری
+        header.setText("دفتر من");
+        long totalSize = 0;
+        for (Note n : all) totalSize += n.body.length();
+        headerSub.setText(all.size() + " یادداشت · " + formatSize(totalSize));
+
         chips.removeAllViews();
         chip("همه", null);
         for (String f : folders()) chip(f, f);
         chip("سطل زباله", TRASH);
+
+        // ✅ نمایش دکمه خالی کردن سطل زباله فقط تو اون حالت
+        if (emptyTrashButton != null) {
+            emptyTrashButton.setVisibility(TRASH.equals(folder) ? View.VISIBLE : View.GONE);
+        }
         filter();
+    }
+
+    String formatSize(long bytes) {
+        if (bytes < 1024) return bytes + "B";
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1fKB", bytes / 1024.0);
+        return String.format(Locale.US, "%.1fMB", bytes / (1024.0 * 1024.0));
     }
 
     void sortNotes() {
@@ -1486,7 +1689,8 @@ public class MainActivity extends Activity {
     }
 
     void showNoteInfo() {
-        String info = "📌 عنوان: " + (title.getText().toString().isEmpty() ? "بدون نام" : title.getText()) + "\n\n"
+        String info = "📌 عنوان: " + (title.getText().toString().isEmpty() ?
+                        "بدون نام" : title.getText()) + "\n\n"
                 + "📁 پوشه: " + editing.getParentFile().getName() + "\n\n"
                 + "📅 آخرین تغییر: " + dateFormat.format(new Date(editing.lastModified())) + "\n\n"
                 + "📏 اندازه: " + editing.length() + " بایت\n\n"
@@ -1519,9 +1723,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ==================== 📱 صفحه تنظیمات (نه دیالوگ) ====================
+    // ==================== 📱 صفحه تنظیمات ====================
     void openSettingsScreen() {
         overlay.setVisibility(View.GONE);
+        save();  // ✅ قبل از رفتن به تنظیمات ذخیره کن
+        inSettings = true;
         buildSettingsScreen();
     }
 
@@ -1536,13 +1742,12 @@ public class MainActivity extends Activity {
         topBar.setPadding(dp(6), dp(10), dp(6), dp(10));
         topBar.setBackgroundColor(bg);
 
-        ImageView back = iconButton(
-                "M 15 5 L 8 12 L 15 19",
-                this::returnToMain);
+        ImageView back = iconButton("M 15 5 L 8 12 L 15 19", this::returnToMain);
         topBar.addView(back);
 
         TextView titleTv = text("تنظیمات", 18, ink);
-        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        titleTv.setLetterSpacing(0.02f);
         topBar.addView(titleTv, lp(0, -2, 1, 0));
 
         rootFrame.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -1550,6 +1755,7 @@ public class MainActivity extends Activity {
         // محتوای اسکرول‌شونده
         ScrollView scroll = new ScrollView(this);
         scroll.setPadding(0, dp(64), 0, dp(20));
+        scroll.setFillViewport(true);
 
         LinearLayout content = box(LinearLayout.VERTICAL);
         content.setPadding(dp(16), dp(16), dp(16), dp(16));
@@ -1565,7 +1771,7 @@ public class MainActivity extends Activity {
                 showLineNumbers, (v) -> {
                     showLineNumbers = v;
                     prefs.edit().putBoolean("linenumbers", v).commit();
-                    if (lineGutter != null && !locked)
+                    if (lineGutter != null && !locked && !focusMode)
                         lineGutter.setVisibility(v ? View.VISIBLE : View.GONE);
                 }));
         content.addView(settingToggle("نمایش آمار", "حرف/کلمه/خط",
@@ -1573,7 +1779,7 @@ public class MainActivity extends Activity {
                     showStats = v;
                     prefs.edit().putBoolean("stats", v).commit();
                     if (statsBar != null)
-                        statsBar.setVisibility(v && !locked ? View.VISIBLE : View.GONE);
+                        statsBar.setVisibility(v && !locked && !focusMode ? View.VISIBLE : View.GONE);
                 }));
 
         content.addView(divider());
@@ -1587,10 +1793,13 @@ public class MainActivity extends Activity {
                 }));
 
         content.addView(settingRow("📏 اندازه قلم", "فعلی: " + fontSize,
-                () -> showFontSizePicker()));
+                this::showFontSizePicker));
 
-        content.addView(settingRow("🎯 حالت فوکوس", "نمایش فقط متن",
-                this::toggleFocus));
+        content.addView(settingRow("🎯 حالت فوکوس", focusMode ? "فعال — برای خروج ضربه بزن" : "نمایش فقط متن",
+                () -> {
+                    toggleFocus();
+                    buildSettingsScreen();  // refresh subtitle
+                }));
 
         content.addView(divider());
 
@@ -1617,9 +1826,15 @@ public class MainActivity extends Activity {
 
         content.addView(divider());
 
+        // ✅ بخش آمار کلی
+        content.addView(sectionTitle("📊 آمار کلی"));
+        content.addView(settingInfo("📊 مجموع", getTotalStats()));
+
+        content.addView(divider());
+
         // بخش ۴: درباره
         content.addView(sectionTitle("ℹ️ درباره"));
-        content.addView(settingRow("📓 دفتر من", "نسخه ۳.۰",
+        content.addView(settingRow("📓 دفتر من", "نسخه ۳.۱",
                 this::showAbout));
 
         scroll.addView(content);
@@ -1628,9 +1843,34 @@ public class MainActivity extends Activity {
         setContentView(rootFrame);
     }
 
+    // ✅ آمار کلی برنامه
+    String getTotalStats() {
+        long totalBytes = 0;
+        int totalNotes = 0;
+        int totalWords = 0;
+        File[] dirs = root.listFiles();
+        if (dirs != null) {
+            for (File d : dirs) {
+                if (d.getName().startsWith(".")) continue;
+                File[] files = d.listFiles();
+                if (files != null) for (File f : files) {
+                    if (f.getName().endsWith(LOCK_SUFFIX)) continue;
+                    totalNotes++;
+                    totalBytes += f.length();
+                    try {
+                        String content = readFile(f);
+                        totalWords += countWords(content);
+                    } catch (IOException ignored) {}
+                }
+            }
+        }
+        return totalNotes + " یادداشت · " + formatSize(totalBytes) + " · " + totalWords + " کلمه";
+    }
+
     TextView sectionTitle(String s) {
         TextView t = text(s, 14, ACCENT);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        t.setLetterSpacing(0.02f);
         t.setPadding(dp(4), dp(12), dp(4), dp(8));
         return t;
     }
@@ -1645,13 +1885,12 @@ public class MainActivity extends Activity {
 
         LinearLayout texts = box(LinearLayout.VERTICAL);
         TextView t1 = text(title, 15, ink);
-        t1.setTypeface(Typeface.DEFAULT_BOLD);
+        t1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         TextView t2 = text(subtitle, 12, muted);
         texts.addView(t1);
         texts.addView(t2);
         row.addView(texts, lp(0, -2, 1, 0));
 
-        // سوییچ
         final Switch toggle = new Switch(this);
         toggle.setChecked(initial);
         toggle.setOnCheckedChangeListener((btn, isChecked) -> {
@@ -1673,7 +1912,7 @@ public class MainActivity extends Activity {
 
         LinearLayout texts = box(LinearLayout.VERTICAL);
         TextView t1 = text(title, 15, ink);
-        t1.setTypeface(Typeface.DEFAULT_BOLD);
+        t1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
         TextView t2 = text(subtitle, 12, muted);
         texts.addView(t1);
         texts.addView(t2);
@@ -1687,17 +1926,39 @@ public class MainActivity extends Activity {
         return row;
     }
 
+    // ✅ ردیف اطلاعاتی بدون فلش
+    View settingInfo(String title, String subtitle) {
+        LinearLayout row = box(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(14), dp(14), dp(14), dp(14));
+        row.setBackground(roundStroke(surface, borderCol, 14));
+        row.setLayoutParams(lp(-1, -2, 0, 4));
+
+        LinearLayout texts = box(LinearLayout.VERTICAL);
+        TextView t1 = text(title, 15, ink);
+        t1.setTypeface(Typeface.SANS_SERIF, Typeface.BOLD);
+        TextView t2 = text(subtitle, 13, muted);
+        texts.addView(t1);
+        texts.addView(t2);
+        row.addView(texts, lp(0, -2, 1, 0));
+        return row;
+    }
+
     void showFontSizePicker() {
-        menu(new String[]{"خیلی کوچک (14)", "کوچک (16)", "متوسط (18)", "بزرگ (22)", "خیلی بزرگ (26)"}, i -> {
+        menu(new String[]{"خیلی کوچک (14)", "کوچک (16)", "متوسط (18)",
+                        "بزرگ (22)", "خیلی بزرگ (26)"}, i -> {
             fontSize = new int[]{14, 16, 18, 22, 26}[i];
             prefs.edit().putInt("size", fontSize).commit();
-            buildSettingsScreen(); // refresh
+            buildSettingsScreen();
             toast("اندازه قلم: " + fontSize);
         });
     }
 
+    // ✅ برگشت از تنظیمات — با save و reset درست
     void returnToMain() {
-        // دوباره صفحه اصلی رو می‌سازیم
+        inSettings = false;
+        save();  // ✅ ذخیره با ویوهای فعلی
+        editing = null;  // ✅ جلوگیری از save اشتباه
         build();
         File last = new File(prefs.getString("last", ""));
         if (last.isFile()) open(last);
@@ -1765,12 +2026,12 @@ public class MainActivity extends Activity {
     void showAbout() {
         themedDialog("ℹ️ درباره برنامه",
                 "📓 دفتر من\n\n" +
-                "نسخه ۳.۰\n" +
+                "نسخه ۳.۱\n" +
                 "ساخته شده با ❤️\n\n" +
                 "✨ ویژگی‌ها:\n" +
                 "• شماره خط هوشمند\n" +
                 "• Undo / Redo نامحدود\n" +
-                "• جستجوی هوشمند\n" +
+                "• جستجوی هوشمند با نرمال‌سازی\n" +
                 "• قفل per-note (عادی / تمام‌صفحه)\n" +
                 "• حالت فوکوس\n" +
                 "• سنجاق کردن\n" +
@@ -1779,7 +2040,9 @@ public class MainActivity extends Activity {
                 "• ذخیره‌ی خودکار\n" +
                 "• پشتیبان‌گیری ZIP\n" +
                 "• تم تیره / روشن\n" +
-                "• pinch-to-zoom");
+                "• pinch-to-zoom\n" +
+                "• منوی سریع لانگ‌پرس\n" +
+                "• خالی کردن سطل زباله");
     }
 
     // ==================== Import / Backup ====================
