@@ -28,11 +28,9 @@ public class MainActivity extends Activity {
 
     // ==================== Constants ====================
     static final String TRASH = ".trash", MAIN = "عمومی";
-    static final int ACCENT = 0xFFD4AF37;          // طلایی حرفه‌ای
+    static final int ACCENT = 0xFFD4AF37;
     static final int ACCENT_SOFT = 0x33D4AF37;
     static final int IMPORT = 1, BACKUP = 2, RESTORE = 3;
-    static final int CAFE_GREEN = 0xFF2ECC71;
-    static final String DONATE_URL = "https://www.coffeete.ir/Ayhan?type=Donate";
     static final long AUTO_SAVE_DELAY = 1200;
     static final long SEARCH_DELAY = 1500;
     static final int MAX_UNDO = 80;
@@ -73,7 +71,7 @@ public class MainActivity extends Activity {
 
     EditText findInput, searchInput;
     int findIndex = 0;
-    int findAt = -1;                 // ✅ رفع خطای کامپایل
+    int findAt = -1;
     final List<int[]> findMatches = new ArrayList<>();
 
     private final Handler debounceHandler = new Handler(Looper.getMainLooper());
@@ -199,20 +197,6 @@ public class MainActivity extends Activity {
         return roundStroke(color, stroke, 16);
     }
 
-    GradientDrawable circle(int color) {
-        GradientDrawable g = new GradientDrawable();
-        g.setShape(GradientDrawable.OVAL);
-        g.setColor(color);
-        return g;
-    }
-
-    GradientDrawable gradient(int from, int to, int radius) {
-        GradientDrawable g = new GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, new int[]{from, to});
-        g.setCornerRadius(dp(radius));
-        return g;
-    }
-
     TextView text(String s, int size, int color) {
         TextView t = new TextView(this);
         t.setText(s);
@@ -281,20 +265,16 @@ public class MainActivity extends Activity {
         LinearLayout page = box(LinearLayout.VERTICAL);
         page.setFocusableInTouchMode(true);
 
-        // ---- Top bar ----
         topBarView = buildTopBar();
         page.addView(topBarView, lp(-1, -2, 0, 0));
 
-        // ---- Filter bar ----
         filterBar = buildFilterBar();
         page.addView(filterBar, lp(-1, -2, 0, 0));
 
-        // ---- Find bar ----
         findBar = buildFindBar();
         findBar.setVisibility(View.GONE);
         page.addView(findBar, lp(-1, -2, 0, 4));
 
-        // ---- Editor card ----
         FrameLayout card = new FrameLayout(this);
         card.setBackground(roundStroke(cardBg, borderCol, 20));
 
@@ -338,7 +318,6 @@ public class MainActivity extends Activity {
 
         page.addView(card, lp(-1, 0, 1, 8));
 
-        // ---- Stats bar ----
         statsBar = box(LinearLayout.HORIZONTAL);
         statsBar.setGravity(Gravity.CENTER);
         statsBar.setPadding(dp(8), dp(4), dp(8), dp(4));
@@ -374,7 +353,6 @@ public class MainActivity extends Activity {
             });
         }
 
-        // ---- Bottom bar ----
         bottomBar = box(LinearLayout.HORIZONTAL);
         bottomBar.setBackground(roundStroke(surface, borderCol, 18));
         bottomBar.setPadding(dp(6), dp(6), dp(6), dp(6));
@@ -422,7 +400,6 @@ public class MainActivity extends Activity {
                     }
                 });
 
-        // ---- Drawer ----
         overlay = new FrameLayout(this);
         overlay.setBackgroundColor(0xCC000000);
         overlay.setVisibility(View.GONE);
@@ -487,8 +464,6 @@ public class MainActivity extends Activity {
 
         panel.addView(button("＋  یادداشت جدید", ACCENT, 0xFF000000,
                 () -> open(newFile(target()))), lp(-1, -2, 0, 6));
-
-        panel.addView(coffeeCard(), lp(-1, -2, 0, 6));
 
         panel.addView(button("⚙️  تنظیمات و پشتیبان", surface, ink,
                 this::settings), lp(-1, -2, 0, 0));
@@ -578,46 +553,6 @@ public class MainActivity extends Activity {
             debounceHandler.postDelayed(findDebounce, SEARCH_DELAY);
         });
         return bar;
-    }
-
-    View coffeeCard() {
-        LinearLayout card = box(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(14), dp(14), dp(14), dp(14));
-        card.setBackground(roundStroke(surface, borderCol, 16));
-        card.setOnClickListener(v -> openDonatePage());
-
-        FrameLayout iconCircle = new FrameLayout(this);
-        iconCircle.setBackground(circle(0xFF1F2A24));
-        ImageView coffeeIcon = new ImageView(this);
-        coffeeIcon.setImageBitmap(icon(
-                "M 6 8 L 16 8 L 16 15 L 6 15 Z M 16 10 L 18 10 L 18 14 L 16 14 M 5 19 L 17 19",
-                CAFE_GREEN));
-        iconCircle.addView(coffeeIcon, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
-        card.addView(iconCircle, new LinearLayout.LayoutParams(dp(44), dp(44)));
-
-        LinearLayout texts = box(LinearLayout.VERTICAL);
-        texts.setPadding(dp(14), 0, dp(8), 0);
-        TextView t1 = text("حمایت از سازنده", 14, ink);
-        t1.setTypeface(Typeface.DEFAULT_BOLD);
-        TextView t2 = text("یک فنجان قهوه ☕", 11, muted);
-        texts.addView(t1);
-        texts.addView(t2);
-        card.addView(texts, new LinearLayout.LayoutParams(0, -2, 1));
-
-        ImageView arrow = new ImageView(this);
-        arrow.setImageBitmap(icon("M 14 8 L 8 12 L 14 16", muted));
-        card.addView(arrow, new LinearLayout.LayoutParams(dp(20), dp(20)));
-
-        return card;
-    }
-
-    void openDonatePage() {
-        try {
-            Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(DONATE_URL));
-            browser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(browser);
-        } catch (Exception e) { toast("مرورگر پیدا نشد"); }
     }
 
     // ==================== AutoSave ====================
@@ -1400,7 +1335,7 @@ public class MainActivity extends Activity {
     void settings() {
         menu(new String[]{"📁 پوشه جدید", "📥 وارد کردن فایل‌های متنی",
                 "📤 پشتیبان‌گیری", "📂 بازیابی پشتیبان", "📏 اندازه قلم",
-                "🎨 حالت تیره / روشن", "☕ حمایت از سازنده",
+                "🎨 حالت تیره / روشن",
                 "🔢 نمایش شماره خط", "📊 نمایش آمار",
                 "💾 ذخیره‌ی خودکار",
                 "ℹ️ درباره برنامه"}, i -> {
@@ -1420,27 +1355,26 @@ public class MainActivity extends Activity {
                 prefs.edit().putBoolean("dark", bg != 0xFF0A0C10).apply();
                 recreate();
             }
-            if (i == 6) openDonatePage();
-            if (i == 7) {
+            if (i == 6) {
                 showLineNumbers = !showLineNumbers;
                 prefs.edit().putBoolean("linenumbers", showLineNumbers).apply();
                 if (lineGutter != null && !locked)
                     lineGutter.setVisibility(showLineNumbers ? View.VISIBLE : View.GONE);
                 toast(showLineNumbers ? "شماره خط روشن" : "شماره خط خاموش");
             }
-            if (i == 8) {
+            if (i == 7) {
                 showStats = !showStats;
                 prefs.edit().putBoolean("stats", showStats).apply();
                 if (statsBar != null)
                     statsBar.setVisibility(showStats ? View.VISIBLE : View.GONE);
                 toast(showStats ? "آمار روشن" : "آمار خاموش");
             }
-            if (i == 9) {
+            if (i == 8) {
                 autoSave = !autoSave;
                 prefs.edit().putBoolean("autosave", autoSave).apply();
                 toast(autoSave ? "ذخیره‌ی خودکار روشن" : "ذخیره‌ی خودکار خاموش");
             }
-            if (i == 10) showAbout();
+            if (i == 9) showAbout();
         });
     }
 
@@ -1462,11 +1396,8 @@ public class MainActivity extends Activity {
                 "• ذخیره‌ی خودکار\n" +
                 "• پشتیبان‌گیری ZIP\n" +
                 "• تم تیره / روشن\n" +
-                "• وارد کردن فایل متنی\n" +
-                "• حمایت از سازنده ☕\n\n" +
-                "🔗 coffeete.ir/Ayhan");
-        b.setPositiveButton("☕ حمایت از سازنده", (d, i) -> openDonatePage());
-        b.setNegativeButton("بستن", null);
+                "• وارد کردن فایل متنی");
+        b.setPositiveButton("باشه", null);
         b.show();
     }
 
